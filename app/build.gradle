@@ -1,0 +1,114 @@
+plugins {
+    id 'com.android.application'
+}
+
+def anesaCoreDir = rootProject.file("anesa-core")
+def anesaJniDir = file("$buildDir/generated/anesaJniLibs")
+def anesaCargoBin = System.getenv("CARGO") ?: (
+    new File(System.getProperty("user.home"), ".cargo/bin/cargo").exists()
+        ? new File(System.getProperty("user.home"), ".cargo/bin/cargo").absolutePath
+        : "cargo")
+def anesaPath = new File(System.getProperty("user.home"), ".cargo/bin").absolutePath +
+    File.pathSeparator + (System.getenv("PATH") ?: "")
+
+def registerAnesaBuild = { String taskName, boolean release, String defaultAbis ->
+    tasks.register(taskName, Exec) {
+        group = "anesa"
+        description = "Build libanesa_core.so via cargo-ndk (${release ? 'release' : 'debug'})"
+        workingDir anesaCoreDir
+        def abis = (findProperty("anesaAbis") ?: defaultAbis).toString()
+            .split(",").collect { it.trim() }.findAll { !it.isEmpty() }
+        environment "PATH", anesaPath
+        environment "RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384"
+        commandLine([anesaCargoBin, "ndk"])
+        abis.each { abi -> args "-t", abi }
+        args "-o", anesaJniDir.absolutePath, "build", "--features", "jni"
+        if (release) args "--release"
+        doFirst {
+            if (!anesaCoreDir.exists()) {
+                throw new GradleException("Missing anesa-core directory: ${anesaCoreDir}")
+            }
+            anesaJniDir.deleteDir()
+            anesaJniDir.mkdirs()
+        }
+        doLast {
+            def libs = fileTree(anesaJniDir) { include "**/libanesa_core.so" }
+            if (libs.isEmpty()) {
+                throw new GradleException("cargo-ndk produced no libanesa_core.so in ${anesaJniDir}")
+            }
+        }
+    }
+}
+registerAnesaBuild("anesaBuildDebug", false, "arm64-v8a,armeabi-v7a,x86_64")
+registerAnesaBuild("anesaBuildRelease", true, "arm64-v8a")
+
+android {
+    namespace 'com.amarullz.androidtv.animetvjmto'
+    compileSdk 34
+    ndkVersion "27.2.12479018"
+
+    sourceSets {
+        main {
+            jniLibs.srcDir anesaJniDir
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.amarullz.androidtv.animetvjmto"
+        minSdk 22
+        targetSdk 34
+        versionCode 590
+        versionName "5.9.2-Nightly"
+
+        // Automatic Build Version
+        buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
+        setProperty("archivesBaseName", "animetv-" + versionName)
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+    signingConfigs {
+        debug {
+            storeFile file('../keystore/debug.keystore')
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
+}
+
+afterEvaluate {
+    tasks.named("preDebugBuild").configure { dependsOn "anesaBuildDebug" }
+    tasks.named("preReleaseBuild").configure { dependsOn "anesaBuildRelease" }
+}
+
+dependencies {
+
+    implementation 'androidx.leanback:leanback:1.0.0'
+    implementation 'com.github.bumptech.glide:glide:4.16.0'
+
+    implementation 'androidx.tvprovider:tvprovider:1.0.0'
+
+    implementation 'org.jsoup:jsoup:1.17.2'
+    implementation 'com.devbrackets.android:exomedia:5.0.0'
+
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation('com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0')
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation 'com.google.android.gms:play-services-cronet:18.1.0'
+
+    // Cast:
+//    implementation 'androidx.mediarouter:mediarouter:1.2.5'
+//    implementation 'com.google.android.gms:play-services-cast-framework:21.5.0'
+//    implementation 'org.nanohttpd:nanohttpd:2.3.1'
+//    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.20"
+//    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0"
+}
