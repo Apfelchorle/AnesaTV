@@ -688,6 +688,6 @@ mod tests {
         assert_eq!(opt_i64(&params, &["media_id", "mediaId"]).unwrap(), Some(7));
         assert_eq!(opt_bool(&params, &["background"]).unwrap(), Some(true));
         assert_eq!(checked_hashes(&params).unwrap().len(), 1);
-        assert!(Path::new("/").is_absolute());
+        assert!(std::env::temp_dir().is_absolute());
     }
 }
