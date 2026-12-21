@@ -141,14 +141,20 @@ async fn fetch_text(client: &reqwest::Client, mut url: Url, accept: &str) -> Res
         if !status.is_success() {
             return Err(format!("HTTP {status}"));
         }
-        let bytes = response
-            .bytes()
+        const MAX_DISCOVER_BODY: usize = 8 * 1024 * 1024;
+        let mut body = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|e| format!("failed to read response: {e}"))?;
-        if bytes.len() > 8 * 1024 * 1024 {
-            return Err("response too large".into());
+            .map_err(|e| format!("failed to read response: {e}"))?
+        {
+            if body.len() + chunk.len() > MAX_DISCOVER_BODY {
+                return Err("response too large".into());
+            }
+            body.extend_from_slice(&chunk);
         }
-        return String::from_utf8(bytes.to_vec()).map_err(|_| "response is not valid UTF-8".into());
+        return String::from_utf8(body).map_err(|_| "response is not valid UTF-8".into());
     }
     Err("too many redirects".into())
 }

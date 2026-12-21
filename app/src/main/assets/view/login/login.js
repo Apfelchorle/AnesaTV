@@ -27,12 +27,8 @@ function clk() {
     }
 }
 /* proxy image */
-var __IMGCDNL=_JSAPI.storeGet("imgcdnl","1");
 function $imgnl(src, maxw){
-    if (__IMGCDNL!="1" || src.indexOf("anilist.co")){
-        return src;
-    }
-    return 'https://wsrv.nl/?url='+encodeURIComponent(src)+'&w='+maxw+'&we';
+    return src;
 }
 
 /* Key codes */

@@ -1,6 +1,7 @@
 <html>
   <head>
     <meta http-equiv="Access-Control-Allow-Origin" content="*" />
+<script src="/__view/qrcode.min.js"></script>
 <script>
 function goTo(u){
   if ('goToUrl' in _JSAPI){
@@ -218,12 +219,22 @@ window.onload=function(){
       if ('getMyIpAddress' in _JSAPI){
         var urls='http://'+_JSAPI.getMyIpAddress()+'/export.csv'
         _JSAPI.setExportString(h);
-        var qrurl='https://api.qrserver.com/v1/create-qr-code/?size=256x256&data='+encodeURIComponent(urls);
         var m ='<h2>SCAN TO DOWNLOAD CSV</h2>'+
-          '<img style="max-height:60vh;outline:none" onclick="window.showTextArea();" src="'+qrurl+'">'+
+          '<div id="export_qr" onclick="window.showTextArea();" '+
+            'style="display:inline-block;background:#fff;padding:8px;outline:none"></div>'+
           '<br><br>Scan with same wifi network.<br>Press BACK to return..';
         document.body.innerHTML=m;
         document.body.style.paddingTop='5vh';
+        try{
+          new QRCode("export_qr", {
+            text: urls,
+            width: 256,
+            height: 256,
+            colorDark : "#000000",
+            colorLight : "#ffffff",
+            correctLevel : QRCode.CorrectLevel.H
+          });
+        }catch(e){}
       }
       else{
         window.showTextArea();
@@ -245,5 +256,10 @@ window.onload=function(){
 };
 </script>
 </head><body style="background:#000;color:#fff;text-align: center;font-family: sans-serif;padding-top: 49vh;">
-<script>document.write("Exporting old "+location.host+" history &amp; watchlist...");</script>
+<script>
+(function(){
+  var h=(location.host+'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  document.write("Exporting old "+h+" history &amp; watchlist...");
+})();
+</script>
 </body></html>

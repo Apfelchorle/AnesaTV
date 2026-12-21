@@ -224,16 +224,7 @@ pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
                 // Carrier-grade NAT (100.64.0.0/10).
                 || (octets[0] == 100 && (64..=127).contains(&octets[1])))
         }
-        IpAddr::V6(ipv6) => {
-            if let Some(ipv4) = ipv6.to_ipv4_mapped() {
-                return is_public_ip(IpAddr::V4(ipv4));
-            }
-            !(ipv6.is_loopback()
-                || ipv6.is_unspecified()
-                || ipv6.is_multicast()
-                || ipv6.is_unique_local()
-                || ipv6.is_unicast_link_local())
-        }
+        IpAddr::V6(ipv6) => !crate::security::ipv6_is_blocked(ipv6),
     }
 }
 

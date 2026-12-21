@@ -88,7 +88,10 @@ impl HttpSource {
     }
 
     async fn fetch(&self, start: u64, len: usize) -> Result<Bytes, String> {
-        let end = start + len as u64 - 1;
+        let end = start
+            .checked_add(len as u64)
+            .and_then(|value| value.checked_sub(1))
+            .ok_or_else(|| "Invalid webseed range".to_string())?;
         let mut attempt = 0usize;
 
         loop {
@@ -171,23 +174,41 @@ async fn read_partial(response: Response, start: u64, len: usize) -> Result<Byte
         }
     }
 
+    if len > MAX_BODY {
+        return Err("Webseed request is unexpectedly large".into());
+    }
     if let Some(length) = response.content_length() {
         if length > MAX_BODY as u64 {
             return Err("Webseed response is unexpectedly large".into());
         }
     }
 
-    let body = response
-        .bytes()
-        .await
-        .map_err(|error| format!("Failed to read webseed response: {}", error.without_url()))?;
+    /* Stream at most `len` bytes: a server without Content-Length must not be
+       able to buffer an unbounded body in memory. */
+    let mut response = response;
+    let mut body = BytesMut::with_capacity(len.min(MAX_BODY));
+    while body.len() < len {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("Failed to read webseed response: {}", error.without_url()))?
+        else {
+            break;
+        };
+        let need = len - body.len();
+        let take = need.min(chunk.len());
+        body.put_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
     if body.len() < len {
         return Err(format!(
             "Webseed returned {} bytes, expected {len}",
             body.len()
         ));
     }
-    Ok(body.slice(0..len))
+    Ok(body.freeze())
 }
 
 /// Handle a server that ignores the Range header and returns the whole file.

@@ -225,6 +225,12 @@ impl Core {
                 } else {
                     Some(trimmed.to_string())
                 };
+                if let Some(endpoint) = doh.as_deref() {
+                    if !endpoint.starts_with("https://") {
+                        return Err("DoH endpoint must use https".into());
+                    }
+                    crate::security::validate_remote_fetch_url(endpoint)?;
+                }
                 self.net.set_doh(doh.as_deref())?;
                 let updated = self.settings.update(|s| s.doh = doh.clone());
                 to_json(updated)

@@ -85,6 +85,17 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeI
     download_dir: JString,
     doh: JString,
 ) -> jlong {
+    /* The Java side should hold one core; refuse unbounded growth if
+       nativeInit is called without nativeShutdown. */
+    if registry()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .len()
+        >= 8
+    {
+        throw(&mut env, "Too many active torrent cores");
+        return 0;
+    }
     let config_dir = match jstring_to_string(&mut env, &config_dir) {
         Ok(value) => value,
         Err(error) => {

@@ -99,16 +99,43 @@ fn load_settings(path: &Path) -> Result<AppSettings, String> {
 fn persist_settings(path: &Path, settings: &AppSettings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
     }
     let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
 
-    let tmp_path = path.with_extension("json.tmp");
+    /* Unpredictable temp name in the same directory, then rename. */
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(
+        ".{}.{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("settings.json"),
+        std::process::id(),
+        stamp
+    );
+    let tmp_path = path.with_file_name(tmp_name);
     {
         let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
         file.write_all(&json).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
     fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
     Ok(())
 }
 

@@ -1,5 +1,8 @@
 name: Windows Build
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main, master ]
@@ -65,7 +68,7 @@ jobs:
             windows-node-
 
       - name: Install app dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -175,7 +178,7 @@ jobs:
             windows-node-
 
       - name: Install app dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

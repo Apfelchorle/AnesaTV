@@ -496,8 +496,9 @@ impl SubtitleExtractor {
                 let frame_count = frames.len().max(1) as f64;
                 let compressed = *self.tracks.get(&track).unwrap_or(&false);
 
-                let mut cues = Vec::with_capacity(frames.len());
-                for frame in frames {
+                let mut cues = Vec::with_capacity(frames.len().min(MAX_FRAMES_PER_BLOCK));
+                let mut inflated_total = 0usize;
+                for frame in frames.into_iter().take(MAX_FRAMES_PER_BLOCK) {
                     let data = if compressed {
                         inflate(&frame)
                     } else {
@@ -510,6 +511,10 @@ impl SubtitleExtractor {
                     let Some(data) = data else {
                         continue;
                     };
+                    inflated_total = inflated_total.saturating_add(data.len());
+                    if inflated_total > MAX_INFLATED_PER_BLOCK {
+                        break;
+                    }
                     let Ok(text) = String::from_utf8(data) else {
                         continue;
                     };
@@ -517,7 +522,7 @@ impl SubtitleExtractor {
                         .trim_start_matches('\u{feff}')
                         .trim_end_matches('\0')
                         .to_string();
-                    if text.trim().is_empty() {
+                    if text.trim().is_empty() || text.len() > MAX_CUE_TEXT {
                         continue;
                     }
                     cues.push(SubtitleCue {
@@ -541,6 +546,9 @@ impl SubtitleExtractor {
         if in_group {
             self.group_frames = self.group_frames.saturating_add(cues.len());
             self.group_cues.extend(cues);
+            if self.group_cues.len() > MAX_GROUP_CUES {
+                self.group_cues.truncate(MAX_GROUP_CUES);
+            }
         } else {
             out.extend(cues);
         }
@@ -568,6 +576,14 @@ fn looks_like_zlib(data: &[u8]) -> bool {
 /// Upper bound for a single inflated subtitle frame. Matroska subtitle frames
 /// are tiny; the cap prevents a malicious zlib stream from exhausting memory.
 const MAX_INFLATED_FRAME: usize = 16 * 1024 * 1024;
+/// Laced blocks can carry many frames; bound the work per block.
+const MAX_FRAMES_PER_BLOCK: usize = 1024;
+/// Total inflated bytes accepted from one block.
+const MAX_INFLATED_PER_BLOCK: usize = 8 * 1024 * 1024;
+/// Skip absurdly large individual cues.
+const MAX_CUE_TEXT: usize = 64 * 1024;
+/// Cap on cues accumulated inside one BlockGroup.
+const MAX_GROUP_CUES: usize = 512;
 
 fn inflate(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();

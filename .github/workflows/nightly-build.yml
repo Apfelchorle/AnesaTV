@@ -10,6 +10,9 @@ on:
         branches: [ main, master ]
     workflow_dispatch:
 
+permissions:
+    contents: read
+
 jobs:
     verify_anesa_core:
         runs-on: ubuntu-latest
@@ -63,7 +66,7 @@ jobs:
                     ${{ runner.os }}-node-
 
             - name: Install app dependencies
-              run: npm install
+              run: npm ci
 
             - name: Setup Rust toolchain
               uses: dtolnay/rust-toolchain@stable
@@ -194,6 +197,8 @@ jobs:
 
     release_mobile:
         runs-on: ubuntu-latest
+        permissions:
+            contents: write
         if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release:')
         steps:
             - name: Checkout Repository
@@ -237,11 +242,14 @@ jobs:
                 path: ./app/build/outputs/apk/release/*.apk
 
             - name: Draft release
-              uses: marvinpinto/action-automatic-releases@latest
               if: startsWith(github.event.head_commit.message, 'Release:v')
-              with:
-                repo_token: "${{ secrets.RELEASE_TOKEN }}"
-                automatic_release_tag: "latest"
-                draft: true
-                title: "Dev Release ${{ env.date_now }}"
-                files: ./app/build/outputs/apk/release/*.apk
+              env:
+                GH_TOKEN: "${{ secrets.RELEASE_TOKEN }}"
+              run: |
+                tag=latest
+                if gh release view "$tag" >/dev/null 2>&1; then
+                  gh release upload "$tag" ./app/build/outputs/apk/release/*.apk --clobber
+                else
+                  gh release create "$tag" ./app/build/outputs/apk/release/*.apk \
+                    --draft --title "Dev Release $(date -u +%Y-%m-%d)"
+                fi

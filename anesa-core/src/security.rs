@@ -228,7 +228,7 @@ pub fn validate_remote_fetch_url(raw: &str) -> Result<Url, String> {
 
 /// Reject IPv6 forms that can reach private/loopback IPv4 space or local networks:
 /// loopback/unspecified, ULA, link-local, multicast, IPv4-mapped, 6to4, Teredo and NAT64.
-fn ipv6_is_blocked(ip: std::net::Ipv6Addr) -> bool {
+pub(crate) fn ipv6_is_blocked(ip: std::net::Ipv6Addr) -> bool {
     if ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_unique_local()
