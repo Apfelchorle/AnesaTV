@@ -40,18 +40,61 @@ pub struct MediaMetadata {
     pub timestamp_scale: u64,
 }
 
+/// Total bytes the Matroska parser may read. Stops a malicious file from
+/// materialising unbounded attachment/codec-private data in memory.
+const MAX_MEDIA_READ: u64 = 128 * 1024 * 1024;
+const MAX_ATTACHMENTS: usize = 32;
+const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Read-only byte budget around a reader.
+struct ReadBudget<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> Read for ReadBudget<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(std::io::Error::other("media read budget exhausted"));
+        }
+        let cap = buf.len().min(self.remaining as usize);
+        let read = self.inner.read(&mut buf[..cap])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+impl<R: Seek> Seek for ReadBudget<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
 /// Parse MKV metadata from a reader.
 pub fn parse_mkv<R: Read + Seek>(reader: &mut R) -> Result<MediaMetadata, String> {
-    let mut mkv =
-        Matroska::open(&mut *reader).map_err(|e| format!("Failed to parse Matroska: {e}"))?;
+    let mut mkv = {
+        let mut budget = ReadBudget {
+            inner: &mut *reader,
+            remaining: MAX_MEDIA_READ,
+        };
+        Matroska::open(&mut budget).map_err(|e| format!("Failed to parse Matroska: {e}"))?
+    };
 
+    let mut attachment_bytes = 0usize;
     let attachments = std::mem::take(&mut mkv.attachments)
         .into_iter()
-        .map(|a| ExtractedAttachment {
-            filename: a.name,
-            mimetype: a.mime_type,
-            data: a.data,
+        .filter_map(|a| {
+            if attachment_bytes.saturating_add(a.data.len()) > MAX_ATTACHMENT_BYTES {
+                return None;
+            }
+            attachment_bytes += a.data.len();
+            Some(ExtractedAttachment {
+                filename: a.name,
+                mimetype: a.mime_type,
+                data: a.data,
+            })
         })
+        .take(MAX_ATTACHMENTS)
         .collect();
 
     let tracks = mkv

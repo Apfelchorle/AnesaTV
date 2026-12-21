@@ -46,7 +46,14 @@ const anesa = {
       path.join(__dirname, "..", "..", "..", "anesa-core", "target", "release", exe),
       path.join(__dirname, "..", "..", "..", "anesa-core", "target", "debug", exe),
     ];
-    return list.filter((p) => p && fs.existsSync(p));
+    return list.filter((p) => {
+      if (!p) return false;
+      try {
+        return fs.statSync(p).isFile();
+      } catch (error) {
+        return false;
+      }
+    });
   },
 
   async start(app, onEvent) {

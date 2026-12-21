@@ -76,24 +76,6 @@ fn validate_hash(hash: &str) -> Result<(), String> {
     }
 }
 
-fn local_lan_ip() -> String {
-    // Best-effort local IPv4 detection without external dependencies.
-    // This does not send packets; connect() picks a routing interface.
-    use std::net::UdpSocket;
-    if let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
-        if sock.connect(("8.8.8.8", 80)).is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let std::net::IpAddr::V4(v4) = addr.ip() {
-                    if !v4.is_loopback() && !v4.is_unspecified() {
-                        return v4.to_string();
-                    }
-                }
-            }
-        }
-    }
-    "127.0.0.1".to_string()
-}
-
 fn normalize_peer_ip(ip: &str) -> String {
     // Strip IPv4-mapped IPv6 prefix for parity with WebTorrent peer formatting.
     if let Some(stripped) = ip.strip_prefix("[::ffff:") {
@@ -124,6 +106,9 @@ fn upload_limit(settings: &ClientSettings) -> Option<NonZeroU32> {
         NonZeroU32::new(bps.min(u32::MAX as u64) as u32)
     }
 }
+
+/// Upper bound on files exposed per torrent.
+const MAX_TORRENT_FILES: usize = 10_000;
 
 /// `torrent_streamed_download` starts foreground torrents deselected;
 /// librqbit then selects pieces on demand when the streaming server opens a
@@ -548,12 +533,12 @@ impl RqbitBackend {
     fn build_files(&self, handle: &Arc<librqbit::ManagedTorrent>, hash: &str) -> Vec<TorrentFile> {
         let port = self.stream_port;
         let token = &self.stream_token;
-        let lan_ip = local_lan_ip();
         handle
             .with_metadata(|m| {
                 m.file_infos
                     .iter()
                     .enumerate()
+                    .take(MAX_TORRENT_FILES)
                     .map(|(id, fi)| {
                         let name = fi
                             .relative_filename
@@ -567,7 +552,9 @@ impl RqbitBackend {
                         let encoded = utf8_percent_encode(&name, NON_ALPHANUMERIC).to_string();
                         let suffix = format!("/stream/{token}/{hash}/{id}/{encoded}");
                         let url = format!("http://127.0.0.1:{port}{suffix}");
-                        let lan = format!("http://{lan_ip}:{port}{suffix}");
+                        /* The server is loopback-only; never advertise the
+                           stream token on a LAN address. */
+                        let lan = String::new();
                         TorrentFile {
                             name,
                             hash: hash.to_string(),
@@ -868,6 +855,7 @@ impl TorrentBackend for RqbitBackend {
                 m.file_infos
                     .iter()
                     .enumerate()
+                    .take(MAX_TORRENT_FILES)
                     .map(|(id, fi)| {
                         let downloaded = stats.file_progress.get(id).copied().unwrap_or(0);
                         FileInfo {
