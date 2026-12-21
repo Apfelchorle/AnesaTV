@@ -130,7 +130,14 @@ async fn stream_handler(
         .to_string();
 
     let mut response_headers = HeaderMap::new();
-    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap());
+    // MIME types may come from untrusted torrent metadata; never panic on
+    // invalid header bytes.
+    let mime = mime.replace(['\r', '\n', '\0'], " ");
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
     response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     // Filenames are sanitized for the header (no CR/LF/quote injection).
@@ -249,7 +256,14 @@ async fn attachment_handler(
     } else {
         att.mime
     };
-    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap());
+    // MIME types may come from untrusted torrent metadata; never panic on
+    // invalid header bytes.
+    let mime = mime.replace(['\r', '\n', '\0'], " ");
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     let safe_name: String = display_name
         .chars()

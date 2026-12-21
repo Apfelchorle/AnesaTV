@@ -674,14 +674,7 @@ import javax.net.ssl.HttpsURLConnection;
             throws IOException {
         HttpURLConnection connection = openConnection(url);
 
-        if (url.getHost().contains("1.1.1.1")) {
-            Log.d("ATVLOG","mp4upload allow cert");
-            if (connection instanceof HttpsURLConnection) {
-                HttpsURLConnection httpsConn = (HttpsURLConnection) connection;
-                httpsConn.setSSLSocketFactory(SSLCertificateSocketFactory.getInsecure(0, null));
-                httpsConn.setHostnameVerifier(new AllowAllHostnameVerifier());
-            }
-        }
+        // TLS validation is always left to the platform defaults.
         connection.setConnectTimeout(connectTimeoutMillis);
         connection.setReadTimeout(readTimeoutMillis);
 

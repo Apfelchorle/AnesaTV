@@ -238,7 +238,7 @@ import javax.crypto.spec.SecretKeySpec;
     webSettings.setMediaPlaybackRequiresUserGesture(false);
     webSettings.setJavaScriptCanOpenWindowsAutomatically(false);
     webSettings.setSupportMultipleWindows(false);
-    webSettings.setAllowFileAccess(true);
+    webSettings.setAllowFileAccess(false);
     webSettings.setAllowContentAccess(true);
     webSettings.setDomStorageEnabled(true);
     webSettings.setUseWideViewPort(false);
@@ -268,6 +268,59 @@ import javax.crypto.spec.SecretKeySpec;
   public interface ChromePromptCallback {
     void confirm(String res);
     void cancel();
+  }
+
+  /** Block loopback/private/link-local targets in the renderer-driven proxy. */
+  private static boolean isBlockedProxyHost(String host) {
+    if (host == null) {
+      return true;
+    }
+    host = host.toLowerCase();
+    if (host.startsWith("[") && host.endsWith("]")) {
+      host = host.substring(1, host.length() - 1);
+    }
+    if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")) {
+      return true;
+    }
+    if (host.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
+      String[] p = host.split("\\.");
+      try {
+        int a = Integer.parseInt(p[0]);
+        int b = Integer.parseInt(p[1]);
+        for (String s : p) {
+          int v = Integer.parseInt(s);
+          if (v < 0 || v > 255) return true;
+        }
+        if (a == 0 || a == 10 || a == 127) return true;
+        if (a == 169 && b == 254) return true;
+        if (a == 192 && b == 168) return true;
+        if (a == 172 && b >= 16 && b <= 31) return true;
+        if (a == 100 && b >= 64 && b <= 127) return true;
+        return false;
+      } catch (NumberFormatException ignored) {
+        return true;
+      }
+    }
+    if (host.indexOf(':') >= 0) {
+      if (host.equals("::") || host.equals("::1")) return true;
+      if (host.matches("^f[cd][0-9a-f]{2}:.*")) return true;
+      if (host.matches("^fe[89ab][0-9a-f]:.*")) return true;
+      if (host.startsWith("::ffff:")) return true;
+      if (host.startsWith("2002:")) return true;
+      if (host.startsWith("64:ff9b::")) return true;
+    }
+    return false;
+  }
+
+  /** Cookies/authorization only go to the services that own them. */
+  private static boolean proxyCredentialsAllowed(String host) {
+    host = host == null ? "" : host.toLowerCase();
+    return host.equals("anilist.co") || host.endsWith(".anilist.co")
+        || host.equals("myanimelist.net") || host.endsWith(".myanimelist.net");
+  }
+
+  private static boolean isSensitiveProxyHeader(String key, boolean allowed) {
+    return !allowed && (key.equalsIgnoreCase("cookie") || key.equalsIgnoreCase("authorization"));
   }
 
   public int dp2px(float dpValue) {
@@ -1009,6 +1062,23 @@ import javax.crypto.spec.SecretKeySpec;
           Log.d(_TAG,"CH-PROXY: "+proxy_url);
         }
 
+        /* SSRF guard + credential scope for the renderer-driven proxy. */
+        boolean allowProxyCredentials = false;
+        try {
+          java.net.URL proxyTarget = new java.net.URL(proxy_url);
+          String ptProto = proxyTarget.getProtocol().toLowerCase();
+          String ptHost = proxyTarget.getHost();
+          if ((!ptProto.equals("http") && !ptProto.equals("https"))
+              || isBlockedProxyHost(ptHost)) {
+            Log.w(_TAG, "BLOCKED PROXY: " + proxy_url);
+            return aApi.badRequest;
+          }
+          allowProxyCredentials = proxyCredentialsAllowed(ptHost);
+        } catch (Exception pe) {
+          Log.w(_TAG, "INVALID PROXY URL: " + proxy_url);
+          return aApi.badRequest;
+        }
+
         String method=request.getMethod();
         boolean isPost=method.equals("POST")||method.equals("PUT");
         boolean isPostBody=false;
@@ -1075,7 +1145,8 @@ import javax.crypto.spec.SecretKeySpec;
                 !k.equalsIgnoreCase("X-Stream-Prox")&&
                 !k.equalsIgnoreCase("X-Org-Prox")&&
                 !k.equalsIgnoreCase("X-Ref-Prox")&&
-                !k.equalsIgnoreCase("X-NoH-Proxy")
+                !k.equalsIgnoreCase("X-NoH-Proxy") &&
+                !isSensitiveProxyHeader(k, allowProxyCredentials)
             ) {
               http.addHeader(k, entry.getValue());
             }
@@ -1110,7 +1181,7 @@ import javax.crypto.spec.SecretKeySpec;
               sent = true;
             }
             if (!sent && !k.equals("Post-Body") && !k.equals(
-                "Referer")) {
+                "Referer") && !isSensitiveProxyHeader(k, allowProxyCredentials)) {
               http.addHeader(k, entry.getValue());
             }
           }
@@ -1511,6 +1582,19 @@ import javax.crypto.spec.SecretKeySpec;
 
     @JavascriptInterface
     public void goToUrl(String url) {
+      try {
+        java.net.URL target = new java.net.URL(url);
+        String host = target.getHost();
+        String path = target.getPath();
+        if (!"https".equalsIgnoreCase(target.getProtocol())
+            || host == null || !host.equalsIgnoreCase(Conf.getDomain())
+            || path == null || !path.startsWith("/__view/")) {
+          Log.w(_TAG, "BLOCKED goToUrl: " + url);
+          return;
+        }
+      } catch (Exception ignored) {
+        return;
+      }
       runOnUiThreadWait(()->
           webView.loadUrl(url)
       );
@@ -1651,6 +1735,29 @@ import javax.crypto.spec.SecretKeySpec;
 
     @JavascriptInterface
     public void openIntentUri(String s){
+      try {
+        java.net.URL target = new java.net.URL(s);
+        String host = target.getHost() == null ? "" : target.getHost().toLowerCase();
+        String[] allowed = {
+            "github.com", "cqn.pages.dev", "anilist.co", "myanimelist.net",
+            "animetv.amarullz.com", "youtube.com", "www.youtube.com"
+        };
+        boolean ok = false;
+        if ("https".equalsIgnoreCase(target.getProtocol())) {
+          for (String domain : allowed) {
+            if (host.equals(domain) || host.endsWith("." + domain)) {
+              ok = true;
+              break;
+            }
+          }
+        }
+        if (!ok) {
+          Log.w(_TAG, "BLOCKED openIntentUri: " + s);
+          return;
+        }
+      } catch (Exception ignored) {
+        return;
+      }
       activity.runOnUiThread(()-> {
         try {
           activity.startActivity(

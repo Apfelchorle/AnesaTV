@@ -2380,7 +2380,14 @@ var kaas={
             var d=$n('div','',0,0,r.responseText);
             var k=d.querySelector('#player + script').innerHTML.trim();
             var ku=k.substring(k.indexOf('=')+1).trim();
-            var playerConfig=JSON.parse(eval("JSON.stringify("+ku+")"));
+            var playerConfig=null;
+            try{
+              playerConfig=JSON.parse(ku);
+            }catch(je){}
+            if (!playerConfig){
+              cb(null);
+              return;
+            }
             var sourceUrl=generateSourceUrl(playerConfig);
             try{
               streamLoadSource(sourceUrl);
@@ -2402,14 +2409,18 @@ var kaas={
 
 /******************* ANIMEKAI *************************/
 if (__SDKAI){
-  // AnimeKai Codex (bundled from amarullz/kaicodex)
-  $a('/__view/kai_codex.js?'+$time(),function(r){
-    if (r.ok){
+  // AnimeKai Codex (bundled from amarullz/kaicodex), loaded as its own
+  // script instead of being eval'd in the app context.
+  try{
+    var kc=document.createElement('script');
+    kc.src='/__view/kai_codex.js';
+    kc.onload=function(){
       try{
-        eval(r.responseText+"\n\nwindow.KAICODEX=KAICODEX;");
+        window.KAICODEX=KAICODEX;
       }catch(e){}
-    }
-  });
+    };
+    document.head.appendChild(kc);
+  }catch(e){}
 }
 const kai={
   sdns:'1.1.1.1',
@@ -3694,22 +3705,7 @@ const wave={
     function vidplayMediaCallback(){
       if (!vidDataId) return;
       if (!vidFutoken) return;
-      try{
-        var su=vidFutoken.substring(vidFutoken.indexOf('function(v)'));
-        su="("+su.substring(0,su.indexOf('+location')).replace('jQuery.ajax','')+')})';
-        var slug=eval(su+"('"+vidDataId+"')");
-        var mediaUrl=
-          'https://'+
-          vidHost+
-          '/'+
-          slug+
-          vidSearch;
-        try{
-          console.warn("MEDIA-URL:: "+mediaUrl);
-          cb(mediaUrl);
-        }catch(e){}
-        return;
-      }catch(e){}
+      /* The remote /futoken script is never evaluated. */
       cb(null);
     }
     /* Request Keys */
@@ -3740,7 +3736,6 @@ const wave={
       if (r.ok){
         try{
           var player_data=null;
-          eval("player_data="+r.responseText.split('player.src(',2)[1].split(');')[0]);
           if (player_data){
             console.warn(player_data);
             cb({
@@ -3768,7 +3763,6 @@ const wave={
           var d=$n('div','',null,null,r.responseText);
           var src=d.querySelector('script:last-child').innerHTML;
           var vdat='';
-          eval("vdat="+src.trim().substr(4));
           if (vdat){
             var uri=JSON.parse("["+vdat.split('{sources:[{file:')[1].split("}]")[0]+"]")[0];
             cb({
@@ -5847,6 +5841,21 @@ const _API={
   /*** SHOW/HIDE IME ***/
   showIme:function(show){
     _JSAPI.showIme(show);
+  },
+
+  /*** Random token (login session ids) ***/
+  randToken:function(){
+    var out='';
+    try{
+      var a=new Uint32Array(4);
+      (window.crypto||window.msCrypto).getRandomValues(a);
+      for (var i=0;i<a.length;i++){
+        out+=a[i].toString(36);
+      }
+    }catch(e){
+      out=Math.random().toString(36).substring(2)+Math.random().toString(36).substring(2);
+    }
+    return out;
   },
 
   /*** Toast ***/
@@ -9600,11 +9609,8 @@ const pb={
             var abg=$('animebg');
             /* Create dummy video tag */
             var vid_tmp=$n('video','',{'id':'player'},abg,'');
-            console.log(iscript);
-            eval(iscript+`
-            play_data.pos[0]=[introstart&&introend?introstart:0,introstart&&introend?introend:0];
-            play_data.pos[1]=[outrostart&&outroend?outrostart:0,outrostart&&outroend?outroend:0];
-            `);
+            /* The embed page script is not evaluated. Skip positions keep
+               their defaults and intro/outro detection is disabled. */
             abg.removeChild(vid_tmp);
             delete window.Hls;
             delete window.hls;
@@ -19312,10 +19318,10 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
       }
       function genLid(){
         if (isanilist){
-          lid='AL'+$tick()+'Y';
+          lid='AL'+$tick()+_API.randToken()+'Y';
         }
         else{
-          lid='MAL'+$tick()+'L';
+          lid='MAL'+$tick()+_API.randToken()+'L';
         }
         var uri=root_url+'/check?lid='+lid+"&"+$tick();
         $ap(uri, function(r){

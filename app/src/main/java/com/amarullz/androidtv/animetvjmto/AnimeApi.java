@@ -183,7 +183,28 @@ public class AnimeApi extends WebViewClient {
     activity.startActivity(intentApp);
   }
   public boolean updateIsInProgress=false;
+  /** Updates may only come from this project's GitHub release assets. */
+  public static boolean isTrustedUpdateUrl(String url) {
+    try {
+      java.net.URL target = new java.net.URL(url);
+      String host = target.getHost() == null ? "" : target.getHost().toLowerCase();
+      String path = target.getPath() == null ? "" : target.getPath();
+      if (!"https".equalsIgnoreCase(target.getProtocol())) {
+        return false;
+      }
+      return (host.equals("github.com") && path.startsWith("/Apfelchorle/AnesaTV/"))
+          || (host.equals("raw.githubusercontent.com") && path.startsWith("/Apfelchorle/AnesaTV/"));
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
   public boolean startUpdateApk(String url, boolean isNightly){
+    if (!isTrustedUpdateUrl(url)) {
+      Log.w(_TAG, "BLOCKED UPDATE URL: " + url);
+      Toast.makeText(activity, "Update source is not trusted", Toast.LENGTH_SHORT).show();
+      return false;
+    }
     if (updateIsInProgress){
       Toast.makeText(activity,
           (isNightly?"Nightly":"Update")+" already on progress",
@@ -443,7 +464,8 @@ public class AnimeApi extends WebViewClient {
   @Override
   public void onReceivedSslError(WebView view, SslErrorHandler handler,
                                  SslError error) {
-    handler.proceed();
+    Log.w(_TAG, "SSL error, refusing: " + error);
+    handler.cancel();
   }
 
 //  @Override

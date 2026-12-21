@@ -116,7 +116,11 @@ video{
         options.headers['X-Stream-Prox']=purihost;
         options.headers['X-Dash-Prox']=purihost;
       }
-      if (!('isElectron' in _JSAPI)){
+      var electronHost=false;
+      try{
+        electronHost=!!(window.parent && window.parent._JSAPI && ('isElectron' in window.parent._JSAPI));
+      }catch(e){}
+      if (!electronHost){
         options.uri="/__proxy/"+options.uri;
       }
       return options;

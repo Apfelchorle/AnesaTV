@@ -215,7 +215,7 @@ pub fn validate_remote_fetch_url(raw: &str) -> Result<Url, String> {
                 }
             }
             Host::Ipv6(ip) => {
-                if ip.is_loopback() || ip.is_unspecified() {
+                if ipv6_is_blocked(ip) {
                     return Err("Private/loopback addresses are not allowed".into());
                 }
             }
@@ -224,6 +224,36 @@ pub fn validate_remote_fetch_url(raw: &str) -> Result<Url, String> {
     }
 
     Ok(url)
+}
+
+/// Reject IPv6 forms that can reach private/loopback IPv4 space or local networks:
+/// loopback/unspecified, ULA, link-local, multicast, IPv4-mapped, 6to4, Teredo and NAT64.
+fn ipv6_is_blocked(ip: std::net::Ipv6Addr) -> bool {
+    if ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local()
+        || ip.is_multicast()
+    {
+        return true;
+    }
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        if v4.is_loopback()
+            || v4.is_private()
+            || v4.is_link_local()
+            || v4.is_unspecified()
+            || v4.is_broadcast()
+        {
+            return true;
+        }
+    }
+    let seg = ip.segments();
+    // 6to4 (2002::/16), Teredo (2001::/32), NAT64 (64:ff9b::/96) embed IPv4.
+    if seg[0] == 0x2002 || (seg[0] == 0x2001 && seg[1] == 0) || (seg[0] == 0x0064 && seg[1] == 0xff9b)
+    {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -272,5 +302,11 @@ mod tests {
         assert!(validate_remote_fetch_url("http://127.0.0.1:8080/a.nzb").is_err());
         assert!(validate_remote_fetch_url("http://192.168.1.10/a.nzb").is_err());
         assert!(validate_remote_fetch_url("file:///etc/passwd").is_err());
+        // IPv6 forms that reach local/private IPv4 space or local networks.
+        assert!(validate_remote_fetch_url("http://[::ffff:127.0.0.1]/a").is_err());
+        assert!(validate_remote_fetch_url("http://[fd00::1]/a").is_err());
+        assert!(validate_remote_fetch_url("http://[fe80::1]/a").is_err());
+        assert!(validate_remote_fetch_url("http://[2002:7f00:1::]/a").is_err());
+        assert!(validate_remote_fetch_url("http://[64:ff9b::7f00:1]/a").is_err());
     }
 }

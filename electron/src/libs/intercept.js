@@ -181,6 +181,41 @@ const intercept={
     return new Response(null, {status: 404});
   },
 
+  /* Only these hosts may receive cookies/authorization from the renderer. */
+  allowsCredentials(hostname){
+    const host=String(hostname||'').toLowerCase();
+    return host==='anilist.co'||host.endsWith('.anilist.co')||
+      host==='myanimelist.net'||host.endsWith('.myanimelist.net');
+  },
+
+  /* SSRF guard for the renderer-driven /__proxy/ endpoint. */
+  isBlockedTarget(target){
+    if (!target || (target.protocol!=='http:' && target.protocol!=='https:')) return true;
+    let host=target.hostname.toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) host=host.slice(1,-1);
+    if (host==='localhost'||host.endsWith('.localhost')||host.endsWith('.local')) return true;
+    const ipv4=host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4){
+      const p=ipv4.slice(1).map(Number);
+      if (p.some(function(n){ return n>255; })) return true;
+      if (p[0]===0||p[0]===10||p[0]===127) return true;
+      if (p[0]===169&&p[1]===254) return true;
+      if (p[0]===192&&p[1]===168) return true;
+      if (p[0]===172&&p[1]>=16&&p[1]<=31) return true;
+      if (p[0]===100&&p[1]>=64&&p[1]<=127) return true;
+      return false;
+    }
+    if (host.includes(':')){
+      if (host==='::'||host==='::1') return true;
+      if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
+      if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+      if (/^::ffff:/.test(host)) return true;
+      if (/^2002:/.test(host)) return true;
+      if (/^64:ff9b::/.test(host)) return true;
+    }
+    return false;
+  },
+
   /* generic fetch */
   async fetchNormal(req){
     return net.fetch(req,{ bypassCustomProtocolHandlers:true} );
@@ -308,7 +343,22 @@ const intercept={
       /* Proxy Request */
       else if (url.pathname.startsWith("/__proxy/")) {
         var realurl = req.url.substring(req.url.indexOf('/__proxy/')+9);
+        let target;
+        try {
+          target = new URL(realurl);
+        } catch (error) {
+          return intercept.fetchError();
+        }
+        if (intercept.isBlockedTarget(target)) {
+          console.warn("[proxy] blocked target:", target.hostname);
+          return intercept.fetchError();
+        }
         let h=req.headers;
+        if (!intercept.allowsCredentials(target.hostname)) {
+          h.delete('X-Cookie');
+          h.delete('Cookie');
+          h.delete('Authorization');
+        }
         let body=intercept.checkHeaders(h);
         let method=req.method;
 

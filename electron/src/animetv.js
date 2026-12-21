@@ -86,9 +86,14 @@ const main={
       backgroundColor: '#000000',
       icon:common.path("/tools/logo-design/animetv-logo/animetv-logo-square.png"),
       webPreferences: {
-        webSecurity: false,
-        nodeIntegration: true,
-        nodeIntegrationInSubFrames:true,
+        // Remote streaming/metadata content must not get Node or cross-origin
+        // access. Privileged work stays behind the contextBridge preload API.
+        webSecurity: true,
+        // The loopback torrent stream is http://127.0.0.1 while the app page is
+        // https; allow that one insecure-subresource class without disabling SOP.
+        allowRunningInsecureContent: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
         contextIsolation: true,
         sandbox: false,
         preload: common.path("/electron/src/preload.js"),
@@ -112,9 +117,17 @@ const main={
       ipcMain.handle('intent-start', main.handlerIntent);
       ipcMain.handle('download-update', main.handlerUpdateDownload);
       ipcMain.handle('set-url', (e,d)=>{
-        if (d!=''){
-          main.win.loadURL(d);
+        if (typeof d !== "string" || d === "") return;
+        // Only allow navigation back into the app's own view.
+        let target;
+        try {
+          target = new URL(d);
+        } catch (error) {
+          return;
         }
+        const appOrigin = "https://" + common.dns[main.vars.sd] + "/__view/";
+        if (target.origin + "/__view/" !== appOrigin) return;
+        main.win.loadURL(target.toString());
       });
       ipcMain.handle('exec-js', (e,d)=>{
         common.execJs(d);
@@ -151,9 +164,42 @@ const main={
     kiosk:0,
   },
   handlerIntent(e,d){
-    shell.openExternal(d);
+    // Only open well-formed https links on known hosts.
+    if (typeof d !== "string") return;
+    let target;
+    try {
+      target = new URL(d);
+    } catch (error) {
+      return;
+    }
+    if (target.protocol !== "https:") return;
+    const allowed = [
+      "github.com",
+      "cqn.pages.dev",
+      "anilist.co",
+      "myanimelist.net",
+      "animetv.amarullz.com",
+    ];
+    if (allowed.indexOf(target.hostname) === -1) return;
+    shell.openExternal(target.toString());
   },
   handlerUpdateDownload(e,d){
+    // Updates may only come from this repository's release assets. The
+    // updater itself is still unsigned; this removes arbitrary-URL installs.
+    let target;
+    try {
+      target = new URL(String(d));
+    } catch (error) {
+      return;
+    }
+    if (
+      target.protocol !== "https:" ||
+      target.hostname !== "github.com" ||
+      !target.pathname.startsWith("/Apfelchorle/AnesaTV/releases/")
+    ) {
+      console.warn("[updater] refusing update URL:", target.origin + target.pathname);
+      return;
+    }
     if (process.platform !== "darwin"){
       updater.updateDownload(d,function(v){
         if (v){

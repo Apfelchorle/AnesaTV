@@ -219,10 +219,15 @@ jobs:
             - name: Prepare Gradle
               run: |
                 echo "${{ secrets.RELEASE_KEYSTORE }}" > release.keystore.asc
-                gpg -d --passphrase "${{ secrets.RELEASE_PASSWORD }}" --batch release.keystore.asc > keystore/debug.keystore
+                gpg -d --passphrase "${{ secrets.RELEASE_PASSWORD }}" --batch release.keystore.asc > keystore/release.keystore
                 chmod +x ./gradlew
             
             - name: Build Apk
+              env:
+                RELEASE_STORE_FILE: keystore/release.keystore
+                RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+                RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+                RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
               run: ./gradlew assembleRelease
             
             - name: Upload build (Android)

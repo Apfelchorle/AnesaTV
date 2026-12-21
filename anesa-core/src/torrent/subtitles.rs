@@ -341,8 +341,19 @@ impl SubtitleExtractor {
                         return;
                     }
                     let mut p = pos;
-                    let Some(tc) = ebml::read_uint(&self.buf, &mut p, size as usize) else {
-                        return;
+                    // A zero-length Timecode is legal EBML (value 0). read_uint
+                    // returns None for it, which used to return without
+                    // consuming the header and stalled the parser forever.
+                    let tc = if size == 0 {
+                        0
+                    } else {
+                        match ebml::read_uint(&self.buf, &mut p, size as usize) {
+                            Some(value) => value,
+                            None => {
+                                self.lose_sync(out);
+                                continue;
+                            }
+                        }
                     };
                     self.cluster_time = tc as i64;
                     self.buf.drain(..pos + size as usize);
@@ -554,10 +565,17 @@ fn looks_like_zlib(data: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+/// Upper bound for a single inflated subtitle frame. Matroska subtitle frames
+/// are tiny; the cap prevents a malicious zlib stream from exhausting memory.
+const MAX_INFLATED_FRAME: usize = 16 * 1024 * 1024;
+
 fn inflate(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut decoder = ZlibDecoder::new(data);
+    let mut decoder = ZlibDecoder::new(data).take(MAX_INFLATED_FRAME as u64 + 1);
     decoder.read_to_end(&mut out).ok()?;
+    if out.len() > MAX_INFLATED_FRAME {
+        return None;
+    }
     Some(out)
 }
 
@@ -668,6 +686,39 @@ mod tests {
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].text, "Hello");
         assert_eq!(cues[0].time, 0.0);
+    }
+
+    #[test]
+    fn zero_length_timecode_does_not_stall() {
+        let mut block = vec![0x81];
+        block.extend_from_slice(&0i16.to_be_bytes());
+        block.push(0);
+        block.extend_from_slice(b"Zero");
+
+        let mut body = element(&[0xE7], &[]);
+        body.extend_from_slice(&element(&[0xA3], &block));
+        let data = element(&[0x1F, 0x43, 0xB6, 0x75], &body);
+
+        let mut extractor = SubtitleExtractor::new(HashMap::from([(1, false)]), 1_000_000);
+        let cues = extractor.push(TapChunk { offset: 0, data });
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Zero");
+        assert_eq!(cues[0].time, 0.0);
+    }
+
+    #[test]
+    fn inflate_rejects_oversized_output() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..((MAX_INFLATED_FRAME / chunk.len()) + 2) {
+            encoder.write_all(&chunk).unwrap();
+        }
+        let compressed = encoder.finish().unwrap();
+        assert!(inflate(&compressed).is_none());
     }
 
     #[test]
