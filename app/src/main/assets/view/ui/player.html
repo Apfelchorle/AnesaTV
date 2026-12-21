@@ -60,7 +60,7 @@ video{
         vcmd:c,
         val:d
       });
-      parent.postMessage(msg,'*');
+      parent.postMessage(msg,location.origin);
     }
 
     /* Prepare stream data */
@@ -69,14 +69,22 @@ video{
     var puri=new URL(uri);
     var sd5=(uri.indexOf("gogocden.site/")>-1);
     var purihost=puri.host;
-    var isLoopback=(puri.hostname==='127.0.0.1'||puri.hostname==='localhost'||puri.hostname==='[::1]');
-    var pathLower=puri.pathname.toLowerCase();
+    var isTorrentProxy=(puri.pathname.indexOf('/__torrentstream/')===0);
+    var streamPath=puri.pathname.toLowerCase();
+    if (isTorrentProxy){
+      try{
+        streamPath=new URL(puri.searchParams.get('url')).pathname.toLowerCase();
+      }catch(e){}
+    }
+    var isLoopback=isTorrentProxy||(puri.hostname==='127.0.0.1'||puri.hostname==='localhost'||puri.hostname==='[::1]');
+    var pathLower=streamPath;
     var player=document.getElementById('player');
     var vtype='application/x-mpegURL';
     if (dash){
       vtype='application/dash+xml';
       if (location.host!=purihost){
-        location='https://'+purihost+'/__view/ui/player.html?'+uri+'#dash';
+        console.warn("DASH host mismatch, refusing to navigate:", purihost);
+        $p('error','DASH host mismatch');
         return;
       }
     }
@@ -309,6 +317,8 @@ video{
     /* register message handler */
     window.addEventListener('message',function(e) {
       try{
+        if (e.source!==window.parent) return;
+        if (e.origin!==location.origin) return;
         var j=JSON.parse(e.data);
         if ('vcmd' in j){
           commandReceiver(j.vcmd,j.val);

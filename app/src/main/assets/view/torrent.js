@@ -1796,7 +1796,7 @@
       return;
     }
     try {
-      player.iframe.contentWindow.postMessage(msg, "*");
+      player.iframe.contentWindow.postMessage(msg, window.location.origin);
     } catch (e) {}
   }
 
@@ -1806,17 +1806,17 @@
     player.cmdQueue = [];
     for (var i = 0; i < queue.length; i++) {
       try {
-        player.iframe.contentWindow.postMessage(queue[i], "*");
+        player.iframe.contentWindow.postMessage(queue[i], window.location.origin);
       } catch (e) {}
     }
     if (player.lastQuality !== null) {
       try {
-        player.iframe.contentWindow.postMessage(JSON.stringify({ vcmd: "quality", val: player.lastQuality }), "*");
+        player.iframe.contentWindow.postMessage(JSON.stringify({ vcmd: "quality", val: player.lastQuality }), window.location.origin);
       } catch (e) {}
     }
     if (player.lastAudioLang !== null) {
       try {
-        player.iframe.contentWindow.postMessage(JSON.stringify({ vcmd: "audiolang", val: player.lastAudioLang }), "*");
+        player.iframe.contentWindow.postMessage(JSON.stringify({ vcmd: "audiolang", val: player.lastAudioLang }), window.location.origin);
       } catch (e) {}
     }
   }
@@ -1906,7 +1906,12 @@
       var iframe = document.createElement("iframe");
       iframe.id = "anesa_player_frame";
       iframe.allow = "autoplay; fullscreen";
-      iframe.src = "/__view/ui/player.html?" + player.url;
+      var frameUrl = player.url;
+      // Keep loopback playback same-origin over https (no mixed content).
+      if (/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(frameUrl)) {
+        frameUrl = window.location.origin + "/__torrentstream/?url=" + encodeURIComponent(frameUrl);
+      }
+      iframe.src = "/__view/ui/player.html?" + frameUrl;
       dom.playerFrameWrap.appendChild(iframe);
       player.iframe = iframe;
     } else {

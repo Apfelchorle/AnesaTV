@@ -264,5 +264,7 @@ const api={
   
 };
 
-/* Register Client API */
-contextBridge.exposeInMainWorld("_JSAPI", api);
+/* Register Client API (main frame only) */
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld("_JSAPI", api);
+}

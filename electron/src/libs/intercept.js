@@ -65,6 +65,9 @@ https.globalAgent = new https.Agent({
 
 /* intercept class */
 const intercept={
+  /* Random per-process marker: only internal fetches may bypass routing. */
+  bypassToken: require('crypto').randomBytes(16).toString('hex'),
+
   /* stream domain names */
   domains:{
     vidplays: [
@@ -222,7 +225,7 @@ const intercept={
   },
 
   async fetchUrl(url, req, method, body){
-    req.headers.set('X-Bypass-Req','true');
+    req.headers.set('X-Bypass-Req',intercept.bypassToken);
     return net.fetch(url,{
       method: method?method:req.method,
       headers: req.headers,
@@ -294,18 +297,22 @@ const intercept={
   /* HTTP Request Habdler */
   async handler(req){
     try{
-      /* Bypass request */
-      if (req.headers.has("X-Bypass-Req")){
+      /* Bypass request (internal only - the marker is a random secret) */
+      if (req.headers.get("X-Bypass-Req")===intercept.bypassToken){
         req.headers.delete("X-Bypass-Req");
         return intercept.fetchStream(req);
       }
+      req.headers.delete("X-Bypass-Req");
 
       /* Non-ByPass requests */
       const url = new URL(req.url);
       const hostStream=intercept.checkStream(req.headers);
+      const appHost=common.dns[common.main.vars.sd];
+      const isAppHost=(url.hostname===appHost);
 
       /* Main View */
       if (url.pathname.startsWith("/__view/")) {
+        if (!isAppHost) return intercept.fetchError();
         var p = url.pathname.substring(8);
         p = p.split('?')[0];
         p = p.split('#')[0];
@@ -328,6 +335,7 @@ const intercept={
 
       /* UI Player */
       else if (url.pathname.startsWith("/__ui/")) {
+        if (!isAppHost) return intercept.fetchError();
         var p = url.pathname.substring(6);
         p = p.split('?')[0];
         p = p.split('#')[0];
@@ -336,12 +344,45 @@ const intercept={
 
       /* Redirect Script */
       else if (url.pathname.startsWith("/__REDIRECT")) {
+        if (!isAppHost) return intercept.fetchError();
         console.log("DO REDIRECT: "+url);
         return net.fetch(common.injectRequest("redirect.html"));
       }
 
+      /* Torrent stream proxy: keeps loopback playback same-origin over https */
+      else if (url.pathname.startsWith("/__torrentstream/")) {
+        if (!isAppHost) return intercept.fetchError();
+        let target;
+        try {
+          target = new URL(url.searchParams.get("url") || "");
+        } catch (error) {
+          return intercept.fetchError();
+        }
+        const loopback = target.protocol === "http:" && (
+          target.hostname === "127.0.0.1" ||
+          target.hostname === "localhost" ||
+          target.hostname === "[::1]" ||
+          target.hostname === "::1"
+        );
+        if (!loopback) return intercept.fetchError();
+        const headers = new Headers(req.headers);
+        headers.delete("host");
+        return await net.fetch(target.toString(), {
+          method: req.method,
+          headers: headers,
+          body: req.body,
+          duplex: 'half',
+          bypassCustomProtocolHandlers: true
+        });
+      }
+
       /* Proxy Request */
       else if (url.pathname.startsWith("/__proxy/")) {
+        if (!isAppHost) return intercept.fetchError();
+        const dest = (req.headers.get("sec-fetch-dest") || "").toLowerCase();
+        if (dest === "document" || dest === "iframe" || dest === "frame") {
+          return intercept.fetchError();
+        }
         var realurl = req.url.substring(req.url.indexOf('/__proxy/')+9);
         let target;
         try {

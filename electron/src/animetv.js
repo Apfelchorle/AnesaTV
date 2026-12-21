@@ -33,7 +33,7 @@ if (process.platform === 'win32'){
 
 const common = require("./libs/common.js");
 const intercept = require("./libs/intercept.js");
-const updater = require("./libs/updater.js");
+
 const anesa = require("./libs/anesa.js");
 
 /* check for update */
@@ -89,9 +89,6 @@ const main={
         // Remote streaming/metadata content must not get Node or cross-origin
         // access. Privileged work stays behind the contextBridge preload API.
         webSecurity: true,
-        // The loopback torrent stream is http://127.0.0.1 while the app page is
-        // https; allow that one insecure-subresource class without disabling SOP.
-        allowRunningInsecureContent: true,
         nodeIntegration: false,
         nodeIntegrationInSubFrames: false,
         contextIsolation: true,
@@ -106,17 +103,35 @@ const main={
     main.win.setMenu(null);
     main.win.webContents.setUserAgent(common.UAG);
 
+    /* Never navigate the privileged window away from the app origin. */
+    main.win.webContents.on("will-navigate", (event, targetUrl) => {
+      try {
+        const target = new URL(targetUrl);
+        const appOrigin = "https://" + common.dns[main.vars.sd];
+        if (target.origin !== appOrigin || target.pathname.startsWith("/__proxy/")) {
+          event.preventDefault();
+        }
+      } catch (error) {
+        event.preventDefault();
+      }
+    });
+    main.win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
     /* Init all handlers */
     if (!main.initialized){
-      ipcMain.on("main",main.handlerWin);
+      const guard = (handler) => (event, ...args) => {
+        if (!main.isAppFrame(event)) return;
+        return handler(event, ...args);
+      };
+      ipcMain.on("main", guard(main.handlerWin));
       main.win.webContents.on("before-input-event",main.handlerKeys);
-      ipcMain.on('config-load', main.handlerConfigLoad);
-      ipcMain.on('vars-load', main.handlerVarsLoad);
-      ipcMain.handle('config-save', main.handlerConfigSave);
-      ipcMain.handle('vars-save', main.handlerVarsSave);
-      ipcMain.handle('intent-start', main.handlerIntent);
-      ipcMain.handle('download-update', main.handlerUpdateDownload);
-      ipcMain.handle('set-url', (e,d)=>{
+      ipcMain.on('config-load', guard(main.handlerConfigLoad));
+      ipcMain.on('vars-load', guard(main.handlerVarsLoad));
+      ipcMain.handle('config-save', guard(main.handlerConfigSave));
+      ipcMain.handle('vars-save', guard(main.handlerVarsSave));
+      ipcMain.handle('intent-start', guard(main.handlerIntent));
+      ipcMain.handle('download-update', guard(main.handlerUpdateDownload));
+      ipcMain.handle('set-url', guard((e,d)=>{
         if (typeof d !== "string" || d === "") return;
         // Only allow navigation back into the app's own view.
         let target;
@@ -125,20 +140,31 @@ const main={
         } catch (error) {
           return;
         }
-        const appOrigin = "https://" + common.dns[main.vars.sd] + "/__view/";
-        if (target.origin + "/__view/" !== appOrigin) return;
+        const appOrigin = "https://" + common.dns[main.vars.sd];
+        if (target.origin !== appOrigin || !target.pathname.startsWith("/__view/")) return;
         main.win.loadURL(target.toString());
-      });
-      ipcMain.handle('exec-js', (e,d)=>{
+      }));
+      ipcMain.handle('exec-js', guard((e,d)=>{
         common.execJs(d);
-      });
-      ipcMain.handle('anesa-call', async (e,d)=>{
+      }));
+      ipcMain.handle('anesa-call', guard(async (e,d)=>{
         const method = d && typeof d.method === 'string' ? d.method : '';
         const params = d && d.params && typeof d.params === 'object' ? d.params : {};
+        const allowed = [
+          "status", "get_settings", "update_settings", "set_doh", "set_download_dir",
+          "add_torrent", "discover_search", "torrent_active", "torrent_cached",
+          "torrent_check_available_space", "torrent_check_incoming_connections",
+          "torrent_delete", "torrent_file_info", "torrent_info", "torrent_library",
+          "torrent_protocol_status", "torrent_remove_background", "torrent_rescan",
+          "torrent_subtitles", "torrent_tracks"
+        ];
+        if (allowed.indexOf(method) === -1) {
+          throw new Error("Torrent method not allowed: " + method);
+        }
         if (!anesa.app) anesa.app = app;
         if (!anesa.eventCallback) anesa.eventCallback = forwardAnesaEvent;
         return await anesa.rpc(method, params);
-      });
+      }));
       main.initialized=true;
     }
 
@@ -184,30 +210,10 @@ const main={
     shell.openExternal(target.toString());
   },
   handlerUpdateDownload(e,d){
-    // Updates may only come from this repository's release assets. The
-    // updater itself is still unsigned; this removes arbitrary-URL installs.
-    let target;
-    try {
-      target = new URL(String(d));
-    } catch (error) {
-      return;
-    }
-    if (
-      target.protocol !== "https:" ||
-      target.hostname !== "github.com" ||
-      !target.pathname.startsWith("/Apfelchorle/AnesaTV/releases/")
-    ) {
-      console.warn("[updater] refusing update URL:", target.origin + target.pathname);
-      return;
-    }
-    if (process.platform !== "darwin"){
-      updater.updateDownload(d,function(v){
-        if (v){
-          console.log(v);
-          updater.update(v.save);
-        }
-      });
-    }
+    throw new Error(
+      "In-app updates are disabled. Download the latest build from " +
+      "https://github.com/Apfelchorle/AnesaTV/releases"
+    );
   },
   handlerVarsLoad(e,d){
     e.returnValue = main.vars;
@@ -309,6 +315,15 @@ const main={
     }
     else{
       return main.win.isSimpleFullScreen();
+    }
+  },
+  isAppFrame(event){
+    try {
+      const frame = event && event.senderFrame;
+      if (!frame || !frame.url) return false;
+      return new URL(frame.url).origin === "https://" + common.dns[main.vars.sd];
+    } catch (error) {
+      return false;
     }
   }
 };
