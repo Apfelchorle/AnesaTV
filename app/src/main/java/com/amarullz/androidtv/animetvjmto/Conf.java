@@ -1,16 +1,16 @@
 package com.amarullz.androidtv.animetvjmto;
 
 public class Conf {
-  public static String DOMAIN = "animekai.to";
+  public static String DOMAIN = "1.1.1.1";
   public static String[] SOURCE_DOMAINS={
-      "animekai.to", /* default */
-      "animekai.to",
-      "anix.to",
-      "hianime.to",
-      "aniwatchtv.to",
-      "animeflix.live", "kaa.mx", "api.gojo.live", "www.miruro.tv"
+      "1.1.1.1", /* default */
+      "1.1.1.1",
+      "1.1.1.1",
+      "1.1.1.1",
+      "1.1.1.1",
+      "1.1.1.1", "1.1.1.1", "1.1.1.1", "1.1.1.1"
   };
-  public static String SOURCE_DOMAIN5_API = "api.animeflix.dev";
+  public static String SOURCE_DOMAIN5_API = "1.1.1.1";
   public static int SOURCE_DOMAIN = 1;
 
   public static void updateSource(int num){
@@ -31,17 +31,17 @@ public class Conf {
 
   // History
   // * vidplay.site
-  public static String STREAM_DOMAIN = "krussdomi.com"; // "vid2a41.site";
-  public static String STREAM_DOMAIN1 = "megaup.cc";
-  public static String STREAM_DOMAIN2 = "megaf.cc";
+  public static String STREAM_DOMAIN = "1.1.1.1"; // "vid2a41.site";
+  public static String STREAM_DOMAIN1 = "1.1.1.1";
+  public static String STREAM_DOMAIN2 = "1.1.1.1";
 
   public static String SOURCE_DOMAIN_USED = "";
 
 
 
-  public static String STREAM_DOMAIN3 = "megacloud.club";
+  public static String STREAM_DOMAIN3 = "1.1.1.1";
   // public static String STREAM_DOMAIN3 = "megacloud.tv";
-  public static String STREAM_DOMAIN4 = "rapid-cloud.co";
+  public static String STREAM_DOMAIN4 = "1.1.1.1";
 
   public static String SERVER_VER = "1.0-APK";
 

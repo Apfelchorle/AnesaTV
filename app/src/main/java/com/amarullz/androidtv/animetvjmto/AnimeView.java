@@ -738,9 +738,9 @@ import javax.crypto.spec.SecretKeySpec;
             settings.put("Origin", "https://" + Conf.STREAM_DOMAIN2);
             settings.put("Referer", "https://" + Conf.STREAM_DOMAIN2+"/");
           }
-          else if (host.contains("mp4upload.com")){
+          else if (host.contains("1.1.1.1")){
             settings.put("Origin", "https://"+host);
-            settings.put("Referer", "https://www.mp4upload.com/");
+            settings.put("Referer", "https://1.1.1.1/");
           }
           else if (host.contains(Conf.STREAM_DOMAIN)){
             settings.put("Origin", "https://" + Conf.STREAM_DOMAIN);
@@ -854,7 +854,7 @@ import javax.crypto.spec.SecretKeySpec;
 //          if (url.contains("#dash")){
 //            ctype="application/dash+xml";
 //          }
-//          else if (url.contains("mp4upload.com")){
+//          else if (url.contains("1.1.1.1")){
 //            ctype="video/mp4";
 //          }
 //          me().castMediaUrl(url, ctype);
@@ -1282,7 +1282,7 @@ import javax.crypto.spec.SecretKeySpec;
         return aApi.badRequest;
       }
     }
-    else if (host.contains("mp4upload.com")&&url.endsWith("video.mp4")){
+    else if (host.contains("1.1.1.1")&&url.endsWith("video.mp4")){
       Log.d(_TAG, "GOT-MASTER-M3U8 mp4upload = " + url);
       String m3u8data="{}";
       try{

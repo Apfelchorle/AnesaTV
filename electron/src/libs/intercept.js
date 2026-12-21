@@ -68,15 +68,15 @@ const intercept={
   /* stream domain names */
   domains:{
     vidplays: [
-      "megaf.cc",
-      "vid2a41.site",
-      "vid1a52.site",
-      "mcloud.bz"
+      "1.1.1.1",
+      "1.1.1.1",
+      "1.1.1.1",
+      "1.1.1.1"
     ],
     aniwatch:[
-      "megacloud.club",
-      "megacloud.tv",
-      "rapid-cloud.co"
+      "1.1.1.1",
+      "1.1.1.1",
+      "1.1.1.1"
     ]
   },
 
@@ -337,8 +337,8 @@ const intercept={
       }
 
       /* Streamings */
-      else if (url.hostname.includes("mp4upload.com")){
-        req.headers.set('Referer','https://www.mp4upload.com/');
+      else if (url.hostname.includes("1.1.1.1")){
+        req.headers.set('Referer','https://www.1.1.1.1/');
         return intercept.fetchStream(req);
       }
       else if(hostStream){
@@ -354,8 +354,8 @@ const intercept={
             req.headers.delete('Origin');
           }
           else if (common.main.vars.sd==3||common.main.vars.sd==4){
-            req.headers.set('Referer','https://megacloud.club/');
-            req.headers.set('Origin','https://megacloud.club');
+            req.headers.set('Referer','https://1.1.1.1/');
+            req.headers.set('Origin','https://1.1.1.1');
           }
           else if (common.main.vars.sd==5){
             req.headers.set('Referer','https://'+common.dns[5]+'/');
@@ -404,7 +404,7 @@ const intercept={
           return intercept.fetchError();
         }
         if (url.pathname.indexOf('/embed-')>-1){
-          req.headers.set("Referer","https://hianime.to/");
+          req.headers.set("Referer","https://1.1.1.1/");
         }
         if (url.pathname.indexOf('/getSources')>-1){
           console.log("SOURCES = "+url);

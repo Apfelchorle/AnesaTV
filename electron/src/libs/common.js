@@ -26,15 +26,15 @@ const fs = require("fs");
 const common={
   UAG: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
   dns:[
-    "animekai.to", /* default */
-    "animekai.to",
-    "anix.to",
-    "hianime.to",
-    "aniwatchtv.to",
-    "animeflix.live",
-    "kaa.mx",
-    "api.gojo.live",
-    "www.miruro.tv"
+    "1.1.1.1", /* stub */
+    "1.1.1.1",
+    "1.1.1.1",
+    "1.1.1.1",
+    "1.1.1.1",
+    "1.1.1.1",
+    "1.1.1.1",
+    "1.1.1.1",
+    "1.1.1.1"
   ],
   main:{
     /* animetv.js global object */

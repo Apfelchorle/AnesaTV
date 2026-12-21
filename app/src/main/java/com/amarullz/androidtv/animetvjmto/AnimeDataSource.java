@@ -674,7 +674,7 @@ import javax.net.ssl.HttpsURLConnection;
             throws IOException {
         HttpURLConnection connection = openConnection(url);
 
-        if (url.getHost().contains("mp4upload.com")) {
+        if (url.getHost().contains("1.1.1.1")) {
             Log.d("ATVLOG","mp4upload allow cert");
             if (connection instanceof HttpsURLConnection) {
                 HttpsURLConnection httpsConn = (HttpsURLConnection) connection;

@@ -1,7 +1,7 @@
 /* Body */
 const body=document.body;
 /* const _DNS="9anime.to"; */
-const __DNS=('_JSAPI' in window)?_JSAPI.dns():"animekai.to";
+const __DNS=('_JSAPI' in window)?_JSAPI.dns():"1.1.1.1";
 const __SD=('_JSAPI' in window)?_JSAPI.getSd():1;
 
 /* Change Removed Sources */
@@ -32,14 +32,14 @@ const __SOURCE_NAME=[
 ];
 
 const __SOURCE_DOMAINS=[
-  ['animekai.to' ,'animekai.bz'],
-  ['anix.to','anix.ac','anix.vc','anixtv.to'], // rip
-  ['hianime.to','hianime.sx','hianime.nz', 'aniwatchtv.to','hianime.bz'],
-  ['aniwatchtv.to'],
-  ['animeflix.live','animeflix.gg','animeflix.li'], // rip
-  ['kaa.mx','kaas.to','kaas.ro'],
-  ['api.gojo.wtf'],
-  ['www.miruro.tv']
+  ['1.1.1.1' ,'1.1.1.1'],
+  ['1.1.1.1','1.1.1.1','1.1.1.1','1.1.1.1'], // rip
+  ['1.1.1.1','1.1.1.1','1.1.1.1', '1.1.1.1','1.1.1.1'],
+  ['1.1.1.1'],
+  ['1.1.1.1','1.1.1.1','1.1.1.1'], // rip
+  ['1.1.1.1','1.1.1.1','1.1.1.1'],
+  ['1.1.1.1'],
+  ['1.1.1.1']
 ];
 
 /* video res change */
@@ -275,7 +275,7 @@ var miruro={
     
   ],
   proxyM3u8:function(url){
-    return 'https://prxy.miruro.to/m3u8?url='+encodeURIComponent(url);
+    return 'https://1.1.1.1/m3u8?url='+encodeURIComponent(url);
   },
   provider:0, // miruro_get_saved_provider(),
   beforeChangeSource:function(cb){
@@ -304,25 +304,25 @@ var miruro={
   cache:{},
   add_headers:{
     "X-Atx":_miruro_api_key,
-    "X-Org-Prox":"https://www.miruro.tv",
-    "X-Ref-Prox":"https://www.miruro.tv/",
+    "X-Org-Prox":"https://1.1.1.1",
+    "X-Ref-Prox":"https://1.1.1.1/",
     'X-Requested-With':'XMLHttpRequest',
     'Pragma':'no-cache',
     'Cache-Control':'no-cache'
   },
   base:{
-    www:'https://www.miruro.tv',
-    dio:"https://dio.miruro.tv",
-    mapper:"https://mapper.miruro.tv",
-    hi:"https://hi.miruro.tv"
+    www:'https://1.1.1.1',
+    dio:"https://1.1.1.1",
+    mapper:"https://1.1.1.1",
+    hi:"https://1.1.1.1"
   },
   proxy_round_robin:0,
   base_proxy_length:6,
   base_proxy:{
-    alpha:"https://alpha.yamista.xyz",
-    beta:"https://beta.yamista.xyz",
-    epsilon:"https://epsilon.yamista.xyz",
-    zeta:"https://zeta.yamista.xyz",
+    alpha:"https://1.1.1.1",
+    beta:"https://1.1.1.1",
+    epsilon:"https://1.1.1.1",
+    zeta:"https://1.1.1.1",
   },
   nkey:'Y29uc3VtZXQ=',
   req:function(b,u,cb,proxy){
@@ -356,8 +356,8 @@ var miruro={
   getFilterOrigin:function(){
     var orgn={
       "X-Atx":_miruro_api_key,
-      "X-Org-Prox":"https://www.miruro.tv",
-      "X-Ref-Prox":"https://www.miruro.tv/",
+      "X-Org-Prox":"https://1.1.1.1",
+      "X-Ref-Prox":"https://1.1.1.1/",
       'X-Requested-With':'XMLHttpRequest',
       'Pragma':'no-cache',
       'Cache-Control':'no-cache'
@@ -579,7 +579,7 @@ var miruro={
           var sc=kdat.sources[i];
           var csrc = isKai?sc.file:sc.url;
           if (isKai){
-            csrc='https://prxy.miruro.to/m3u8/?url='+encodeURIComponent(csrc);
+            csrc='https://1.1.1.1/m3u8/?url='+encodeURIComponent(csrc);
           }
           if (!src){
             src=csrc;
@@ -725,7 +725,7 @@ var miruro={
 
             var csrc = sc.m3u8;
             if (i!='main'){
-              csrc='https://prxy.miruro.to/m3u8/?url='+encodeURIComponent(csrc);
+              csrc='https://1.1.1.1/m3u8/?url='+encodeURIComponent(csrc);
             }
             if ((pb.cfg_data.mirrorserver==crn) || !src){
               src=csrc;
@@ -1045,7 +1045,7 @@ var miruro={
 var gojo={
   /* API */
   subtitle_origin:{
-    "X-Org-Prox":"https://vidco.pro",
+    "X-Org-Prox":"https://1.1.1.1",
     "X-NoH-Proxy":"true"
   },
   cache:{},
@@ -1066,7 +1066,7 @@ var gojo={
   getFilterUrl:function(q,genres,sort,page,ses,year){
     return "";
   },
-  zoneFilter:atob(miruro.nkey)+atob(miruro.rkey)+"me",
+  zoneFilter:'1.1.1.1',
   getTooltip:function(id, cb, url, isview){
     if (!id){
       var ux=url.split('#');
@@ -1217,7 +1217,7 @@ var gojo={
     var nn=0;
     var nns=0;
     for (var idr in svs){
-      // https://rox.gojo.wtf/
+      // https://1.1.1.1/
       dt.servers['sub'].push(pb.serverobj(idr,nn++));
       dt.servers['softsub'].push(pb.serverobj(idr,nns++));
     }
@@ -1655,8 +1655,8 @@ var kaas={
     //   kaas.filterData=jsv;
     // }
     // else{
-      kaas.filterData=null;// kaa.mx
-      furi="/__proxy/https://kaa.mx"+jpath+"?"+enc(jsv);
+      kaas.filterData=null;// 1.1.1.1
+      furi="/__proxy/https://1.1.1.1"+jpath+"?"+enc(jsv);
       // furi="/__proxy/https://"+__DNS+jpath+"?"+enc(jsv);
     // }
     console.warn("KAAS FILTER = "+furi+" / "+kaas.filterData);
@@ -2223,7 +2223,7 @@ var kaas={
 
   /* Scrapper */
   subtitle_origin:{
-    "X-Org-Prox":"https://vidco.pro",
+    "X-Org-Prox":"https://1.1.1.1",
     "X-NoH-Proxy":"true"
   },
   streamGet:function(url, type, cb){
@@ -2394,7 +2394,7 @@ var kaas={
         return;
       },
       {
-        "X-Ref-Prox":"https://www1.kickassanime.mx/"
+        "X-Ref-Prox":"https://1.1.1.1/"
       });
     }
   }
@@ -2412,8 +2412,8 @@ if (__SDKAI){
   });
 }
 const kai={
-  sdns:'megaup.cc',
-  dns:'animekai.to',
+  sdns:'1.1.1.1',
+  dns:'1.1.1.1',
   req(u,cb,vdns){
     if (!vdns){
       vdns=__SD_DOMAIN?__SD_DOMAIN:kai.dns;
@@ -3857,7 +3857,7 @@ const wave={
 
   vidplayGetData:function(u,cb){
     var vidHost=u.split('/')[2];
-    if (vidHost.indexOf("mp4upload.com")>-1){
+    if (vidHost.indexOf("1.1.1.1")>-1){
       wave.mp4uploadGetData(u,cb);
       return;
     }
@@ -4006,33 +4006,16 @@ function $ap(uri, cb, hdr){
   return $a("/__proxy/"+uri,cb, hdr);
 }
 
-var __IMGCDNL=toInt(_JSAPI.storeGet("imgcdnl","1"));
-
-/* proxy image */
+/* Images load directly from their source (same approach as Anesa). */
 function $imgnl(src, maxw){
-  if (__IMGCDNL!=1 || src.indexOf("anilist.co") || __SD7 || __SD8){
-    return src;
-  }
-  return 'https://wsrv.nl/?url='+encodeURIComponent(src)+'&w='+maxw+'&we';
+  return src;
 }
 
 /* proxy image */
 function $img(src){
-  /* kai image cache */
-  // if ((src.indexOf('https://static.animekai.')==0) && (src.indexOf('https://wsrv.nl')==-1)){
-  //   return 'https://wsrv.nl/?url='+encodeURIComponent(src)+'&w=256&we';
-  // }
 
-  if (src && __IMGCDNL==1){
-    if (__SD6 && src.substring(0,1)=='/' && (src.indexOf("/poster/")>-1 || src.indexOf("/thumbnail/")>-1)){
-      return $imgnl('https://'+__DNS+src, 256);
-    }
-    else if (
-      src.indexOf("//img.flawlessfiles.com/")>-1||
-      src.indexOf("//cdn.noitatnemucod.net/")>-1||
-      src.indexOf("//img.zorores.com/")>-1){
-      return $imgnl(src, 256);
-    }
+  if (src && __SD6 && src.substring(0,1)=='/' && (src.indexOf("/poster/")>-1 || src.indexOf("/thumbnail/")>-1)){
+    return 'https://'+__DNS+src;
   }
 
   if (!src || ((src+'')=='undefined')){
@@ -4197,7 +4180,7 @@ function md2html(text,safe_code){
 
 /**************************** NEW HIANIME ***************************/
 const __HIANIME = {
-  ns: 'https://hianime.to',
+  ns: 'https://1.1.1.1',
   getUrl:function(uri){
     return __HIANIME.ns+""+uri;
   }
@@ -4540,16 +4523,16 @@ const _API={
         if (
           !__SD7 && !__SD8 && !__SDKAI &&
           (src_ori.indexOf("#dash")==-1)
-          && (src_ori.indexOf("megaup.cc")==-1)
-          && (src_ori.indexOf("prxy.miruro.to")==-1)
-          && (src_ori.indexOf("mp4upload.com")==-1)
+          && (src_ori.indexOf("1.1.1.1")==-1)
+          && (src_ori.indexOf("1.1.1.1")==-1)
+          && (src_ori.indexOf("1.1.1.1")==-1)
           && (src_ori.indexOf("netmagcdn.com")==-1)
-          && (src_ori.indexOf("vidco.pro")==-1)
+          && (src_ori.indexOf("1.1.1.1")==-1)
           && (src_ori.indexOf("#FILEMOON")==-1)
           && (src_ori.indexOf("127.0.0.1")==-1)
           && (src_ori.indexOf("localhost:")==-1)){
-          // src='https://prxy.miruro.to/m3u8?url='+encodeURIComponent(src_ori);
-          src='https://m3u8.justchill.workers.dev/?url='+encodeURIComponent(src_ori);
+          // src='https://1.1.1.1/m3u8?url='+encodeURIComponent(src_ori);
+          src='https://1.1.1.1/?url='+encodeURIComponent(src_ori);
         }
         console.warn("VIDEO_SET_URL = "+src);
       }
@@ -6933,7 +6916,7 @@ const vtt={
         }
         if (!s&&p>=0){
           if (__SD6){
-            if (ln.indexOf('kickassanimes.info')>0){
+            if (ln.indexOf('1.1.1.1')>0){
               ln='';
             }
           }
@@ -7271,11 +7254,8 @@ const vtt={
 /****************************** BANNER CACHE ******************************/
 const bannerCacher={
   enable:true,
-  key:'e4reefz8',
-  base:'https://keyvalue.immanuel.co/api/KeyVal',
 
   apiani:'https://api.ani.zip/mappings?anilist_id=',
-  isaniapi:true,
 
   cache:{},
   apiCache:{},
@@ -7341,53 +7321,15 @@ const bannerCacher={
       return;
     }
 
-    if (bannerCacher.isaniapi){
-      bannerCacher.aniApiGet(id,cb);
-      return;
-    }
-
-    $ap(bannerCacher.base+"/GetValue/"+bannerCacher.key+"/"+id,function(r){
-      var o=null;
-      if (r.ok){
-        try{
-          o=atob(JSON.parse(r.responseText));
-        }catch(e){}
-      }
-      bannerCacher.cache[vkey]=o;
-      cb(o);
-    },
-    {
-      "Pragma": "max-age=604800",
-      "Cache-Control": "max-age=604800"
-    });
+    bannerCacher.aniApiGet(id,cb);
   },
   set:function(id,val,cb){
-    if (!bannerCacher.enable){
-      requestAnimationFrame(function(){
-        cb(null);
-      });
-      return;
-    }
     var vkey='c'+id;
-    if (bannerCacher.cache[vkey]){
-      requestAnimationFrame(function(){
-        cb(bannerCacher.cache[vkey]);
-      });
-      return;
+    if (val){
+      bannerCacher.cache[vkey]=val;
     }
-    $ap(bannerCacher.base+"/UpdateValue/"+bannerCacher.key+"/"+id+"/"+btoa(val).replace(/\=/g,''),function(r){
-      var o=null;
-      if (r.ok){
-        try{
-          o=JSON.parse(r.responseText);
-          bannerCacher.cache[vkey]=val;
-        }catch(e){}
-      }
-      cb(o);
-    },
-    {
-      "Content-Type":"text/plain",
-      "post":"1"
+    requestAnimationFrame(function(){
+      cb(val?val:null);
     });
   }
 };
@@ -8158,14 +8100,6 @@ const pb={
       else if (key=='cachesz'){
         el.lastElementChild.innerHTML=_JSAPI.getCacheSz()+" MB";
       }
-      else if (key=='useimgcdn'){
-        var iscnd=(__IMGCDNL==1);
-        el.firstElementChild.innerHTML=iscnd?'check':'clear';
-        if (iscnd)
-          el.firstElementChild.classList.add('checked');
-        else
-          el.firstElementChild.classList.remove('checked');
-      }
       else if (key=='ccstyle'){
         el.lastElementChild.innerHTML=vtt.stylename(pb.cfg_data.ccstyle);
       }
@@ -8435,7 +8369,6 @@ const pb={
       pb.cfg_update_el('alang');
 
       pb.cfg_update_el('cachesz');
-      pb.cfg_update_el('useimgcdn');
     }
   },
   cfg:function(v){
@@ -8928,7 +8861,7 @@ const pb={
   },
   sel_quality:"AUTO",
   init_video_mp4upload:function(src){
-    if (src.indexOf("/video.mp4")>0 && src.indexOf("mp4upload.com")>0){
+    if (src.indexOf("/video.mp4")>0 && src.indexOf("1.1.1.1")>0){
       console.log("NO-PARSE Mp4upload, no parse");
       pb.init_video_player_url(src);
       if (pb.pb_settings._s_quality){
@@ -10173,10 +10106,10 @@ const pb={
       }
       else if (key=='exportcsv'){
         if ('goToUrl' in _JSAPI){
-          _JSAPI.goToUrl('https://aniwave.to/__view/export.html');
+          _JSAPI.goToUrl('https://1.1.1.1/__view/export.html');
         }
         else{
-          location='https://aniwave.to/__view/export.html';
+          location='https://1.1.1.1/__view/export.html';
         }
       }
       else if (key=='discord'){
@@ -10667,12 +10600,6 @@ const pb={
         pb.cfg_update_el(key);
         pb.cfg_save();
         pb.updateanimation();
-      }
-      else if (key=='useimgcdn'){
-        // Update Home
-        __IMGCDNL=(__IMGCDNL==1)?0:1;
-        _JSAPI.storeSet("imgcdnl",__IMGCDNL+'');
-        pb.cfg_update_el(key);
       }
       else if (key=='cachesz'){
         var csz=_JSAPI.getCacheSz();
@@ -15892,16 +15819,6 @@ const home={
             },
             home.settings.networks.P,
             '<c class="check">clear</c><c>fact_check</c> Progressive Cache'
-          );
-        }
-        if (home.profiles.isadmin()){
-          home.settings.tools._s_useimgcdn=$n(
-            'div','',{
-              action:'*useimgcdn',
-              s_desc:"Use image CDN from wsrv.nl to improve cache and performance"
-            },
-            home.settings.networks.P,
-            '<c class="check">clear</c><c>cleaning_bucket</c> Use Image CDN'
           );
         }
         home.settings.tools._s_hlsproxy=$n(
