@@ -9157,16 +9157,8 @@ const pb={
       else if ((d==2)&&(++mp3utrycount<3)){
         pb.pb_track_pos.innerHTML='RETRY LOADING';
         pb.pb_vid.innerHTML='';
-        (function(){
-          var iframe_src=pb.data.stream_vurl;
-          // if (html5video()){
-          //   iframe_src+='&autostart=true';
-          // }
-          // if (pb.cfg_data.html5player && __SD<3){
-          //   iframe_src+='&autostart=true';
-          // }
-          pb.vid=$n('iframe','',{src:iframe_src,frameborder:'0'},pb.pb_vid,'');
-        })();
+        /* Remote embed pages are not loaded in the bridged WebView. */
+        pb.pb_track_pos.innerHTML='PLAYER ERROR';
       }
       else{
         pb.pb_track_pos.innerHTML='PLAYER ERROR';
@@ -9191,14 +9183,8 @@ const pb={
       }
       pb.preload_episode_video=null;
 
-      var iframe_src=pb.data.stream_vurl;
-      // if (pb.cfg_data.html5player && __SD<3){
-      //   iframe_src+='&autostart=true';
-      // }
-      // if (html5video()){
-      //   iframe_src+='&autostart=true';
-      // }
-      pb.vid=$n('iframe','',{src:iframe_src,frameborder:'0'},pb.pb_vid,'');
+      /* Remote embed pages are not loaded in the bridged WebView. */
+      pb.pb_track_pos.innerHTML='PLAYER ERROR';
     })();
   },
 
@@ -9758,7 +9744,7 @@ const pb={
                       }
                     }
                     _API.setVizCb(preloadVidCb);
-                    $n('iframe','',{src:d.stream_vurl+(__SD5?"":""),frameborder:'0'},pb.pb_vid,'');
+                    /* Remote embed pages are not loaded in the bridged WebView. */
                   });
                   // $n('iframe','',{src:d.stream_vurl+(__SD5?"":"#NOPLAY"),frameborder:'0'},pb.pb_vid,'');
                 }
@@ -13445,14 +13431,16 @@ const home={
         home.anilist_trailer_to=setTimeout(function(){
           requestAnimationFrame(function(){
             if (home.anilist_yt.activeg==g){
-              g._ytiframe=
-                $n('iframe','',{
-                    src:home.yt_init(g._ytid),
-                    frameborder:'0',
-                    loading:'lazy'
-                  },
-                  g._iframe_holder,''
-                );
+              if (_ISELECTRON){
+                g._ytiframe=
+                  $n('iframe','',{
+                      src:home.yt_init(g._ytid),
+                      frameborder:'0',
+                      loading:'lazy'
+                    },
+                    g._iframe_holder,''
+                  );
+              }
             }
           });
         },600);
@@ -19939,16 +19927,18 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
         if (d.trailer.site=="youtube"){
           hl._initTrailer=function(){
             if (!hl._trailer){
-              hl._trailer=$n('iframe','alsd_youtube',{
-                  src:home.yt_init(d.trailer.id,1),
-                  frameborder:'0',
-                  loading:'lazy'
-                },
-                null,''
-              );
-              hl._content.insertBefore(hl._trailer,hl._content.firstElementChild);
-              if (hl._banner){
-                hl._banner.classList.add('hide');
+              if (_ISELECTRON){
+                hl._trailer=$n('iframe','alsd_youtube',{
+                    src:home.yt_init(d.trailer.id,1),
+                    frameborder:'0',
+                    loading:'lazy'
+                  },
+                  null,''
+                );
+                hl._content.insertBefore(hl._trailer,hl._content.firstElementChild);
+                if (hl._banner){
+                  hl._banner.classList.add('hide');
+                }
               }
             }
           }

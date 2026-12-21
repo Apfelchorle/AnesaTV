@@ -239,7 +239,7 @@ import javax.crypto.spec.SecretKeySpec;
     webSettings.setJavaScriptCanOpenWindowsAutomatically(false);
     webSettings.setSupportMultipleWindows(false);
     webSettings.setAllowFileAccess(false);
-    webSettings.setAllowContentAccess(true);
+    webSettings.setAllowContentAccess(false);
     webSettings.setDomStorageEnabled(true);
     webSettings.setUseWideViewPort(false);
 
@@ -1410,6 +1410,10 @@ import javax.crypto.spec.SecretKeySpec;
         return aApi.badRequest;
       }
     }
+    /* Never let page content reach loopback/private services. */
+    if (host == null || isBlockedProxyHost(host)) {
+      return aApi.badRequest;
+    }
     if (Conf.PROGRESSIVE_CACHE || request.getMethod().equalsIgnoreCase("POST")) {
       return super.shouldInterceptRequest(view, request);
     }
@@ -1617,6 +1621,21 @@ import javax.crypto.spec.SecretKeySpec;
     @JavascriptInterface
     public void videoSetUrl(String url){
       Log.d(_TAG,"Video Set URL = "+url);
+      if (url != null && !url.isEmpty()) {
+        try {
+          java.net.URL target = new java.net.URL(url);
+          String proto = target.getProtocol().toLowerCase();
+          String host = target.getHost() == null ? "" : target.getHost();
+          boolean allowedHost = host.equals("127.0.0.1") || host.equals("localhost")
+              || host.equals("[::1]") || host.equalsIgnoreCase(Conf.getDomain());
+          if (!(proto.equals("http") || proto.equals("https")) || !allowedHost) {
+            Log.w(_TAG, "BLOCKED videoSetUrl: " + url);
+            return;
+          }
+        } catch (Exception ignored) {
+          return;
+        }
+      }
       videoIsPlaying=false;
       videoDuration=0;
       videoPosition=0;
@@ -1812,13 +1831,25 @@ import javax.crypto.spec.SecretKeySpec;
     // setHttpClient
     @JavascriptInterface
     public void setHttpClient(int val){
+      if (val < 0 || val > 2) {
+        return;
+      }
       Conf.HTTP_CLIENT=val;
       AnimeApi.initHttpEngine(activity);
     }
 
     @JavascriptInterface
     public boolean installApk(String url, boolean isNightly){
-      return aApi.startUpdateApk(url, isNightly);
+      if (!AnimeApi.isTrustedUpdateUrl(url)) {
+        return false;
+      }
+      activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
+          .setTitle(isNightly ? "Install Nightly Update" : "Install Update")
+          .setMessage("Download and install the update from GitHub?")
+          .setNegativeButton("Cancel", null)
+          .setPositiveButton("Install", (dialog, which) -> aApi.startUpdateApk(url, isNightly))
+          .show());
+      return true;
     }
     @JavascriptInterface
     public boolean isOnUpdate(){

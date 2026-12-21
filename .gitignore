@@ -15,6 +15,7 @@
 local.properties
 /.idea/deploymentTargetDropDown.xml
 keystore/debug.keystore
+keystore/*.keystore
 .idea/render.experimental.xml
 /node_modules
 /electron/builds
