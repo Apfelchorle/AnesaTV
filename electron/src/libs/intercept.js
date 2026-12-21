@@ -338,7 +338,7 @@ const intercept={
 
       /* Streamings */
       else if (url.hostname.includes("1.1.1.1")){
-        req.headers.set('Referer','https://www.1.1.1.1/');
+        req.headers.set('Referer','https://1.1.1.1/');
         return intercept.fetchStream(req);
       }
       else if(hostStream){
