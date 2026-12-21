@@ -32,7 +32,7 @@
     },
     "license": "Apache-2.0",
     "devDependencies": {
-        "electron": "^30.0.6",
+        "electron": "^42.11.16",
         "electron-installer-dmg": "^4.0.0",
         "electron-installer-windows": "^3.0.0",
         "electron-packager": "npm:@electron/packager@18.0.0"
