@@ -114,26 +114,43 @@ pub async fn search(
     Ok(results)
 }
 
-async fn fetch_text(client: &reqwest::Client, url: Url, accept: &str) -> Result<String, String> {
-    validate_remote_fetch_url(url.as_str())?;
-    let response = client
-        .get(url)
-        .header(reqwest::header::ACCEPT, accept)
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("HTTP {status}"));
+async fn fetch_text(client: &reqwest::Client, mut url: Url, accept: &str) -> Result<String, String> {
+    const MAX_REDIRECTS: usize = 5;
+    for _ in 0..=MAX_REDIRECTS {
+        validate_remote_fetch_url(url.as_str())?;
+        let response = client
+            .get(url.clone())
+            .header(reqwest::header::ACCEPT, accept)
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
+        let status = response.status();
+        if status.is_redirection() {
+            let Some(location) = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+            else {
+                return Err(format!("HTTP {status} redirect without Location"));
+            };
+            url = url
+                .join(location)
+                .map_err(|e| format!("invalid redirect URL: {e}"))?;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| format!("failed to read response: {e}"))?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("response too large".into());
+        }
+        return String::from_utf8(bytes.to_vec()).map_err(|_| "response is not valid UTF-8".into());
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("failed to read response: {e}"))?;
-    if bytes.len() > 8 * 1024 * 1024 {
-        return Err("response too large".into());
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "response is not valid UTF-8".into())
+    Err("too many redirects".into())
 }
 
 pub async fn search_nyaa(

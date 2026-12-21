@@ -320,7 +320,7 @@ spawn sites in Anesa were the only Tauri dependencies inside the extracted modul
   `torrent_download_progress {percent}` emits an event;
   `torrent_create_http_webseed {hash, url, authorization?, file_index?, rate_limit?}`;
   `torrent_create_nzb {hash, url}` always errors with "NZB support is not implemented
-  in the Tauri backend yet".
+  in the anesa-core backend yet".
 - `discover_search {query, source, limit}` → `DiscoveryResult[]` with camelCase
   `source, title, link, magnet?, torrentUrl?, infoHash?, size, sizeBytes?, seeders?,
   leechers?, downloads?, category?, published?`. `source` is `all` | `nyaa` |
@@ -358,11 +358,15 @@ spawn sites in Anesa were the only Tauri dependencies inside the extracted modul
    manifest permissions, loopback stream header exemption, playback wiring.
 6. **Electron** _(done, runtime unverified)_ — sidecar manager, preload/IPC API,
    packaging config updates.
-7. **UI** _(in progress)_ — torrent search/active/library/settings panel, styling,
-   dedicated torrent player overlay, error/loading states.
-8. **Hardening, tests, CI** _(partially done)_ — Rust unit tests for
-   security/settings/parsers, sidecar integration tests, mock/JNI compile check where
-   possible, Android/Electron CI workflow updates, license/NOTICE updates.
+7. **UI** _(done, runtime unverified)_ — `assets/view/torrent.js` and
+   `assets/view/torrent.css` (overlay, Search/Active/Library/Settings/Files/Details,
+   remote/TV+mouse+touch navigation, dedicated Android/Electron player overlay,
+   ASS/SSA subtitle rendering), `main.html` / `m.js` header and key wiring.
+8. **Hardening, tests, CI** _(done, CI/device run pending)_ — Rust unit tests for
+   security/settings/parsers, sidecar integration tests, JNI compile check,
+   Android/Electron concurrency and restart fixes, `electron/build-sidecar.js`,
+   `package.json` ignore/`asar.unpackDir`, `.github/workflows/nightly-build.yml`
+   updates, root `NOTICE` file.
 
 ## 4. Acceptance criteria
 
@@ -411,25 +415,38 @@ for the project; redistribution terms of BUSL-1.1 apply to the combined work.
 
 Done:
 
-- `anesa-core`: Tauri-free crate, `Core` facade with JSON dispatch, event broadcast,
-  subtitle streaming, discovery search, sidecar binary and JNI bridge.
-- Android shell: `AnesaCore`, `AnesaTorrentService`, `AnesaBridge`, `AnimeView`
-  integration, manifest/ProGuard/Gradle wiring.
-- Electron shell: sidecar manager, `anesa-call` IPC, preload `anesaCall` /
-  `anesaOnEvent`, event forwarding and shutdown.
+- `anesa-core`: Tauri-free crate, `Core` facade with JSON dispatch (including
+  effective `downloadDir` in `status`), event broadcast, subtitle streaming,
+  discovery search (with manual validated redirect following), sidecar binary and
+  JNI bridge (`tokio::sync::Mutex` for event polling).
+- Android shell: `AnesaCore` (safe native library load error handling, lock-free
+  `nativeCall`), `AnesaTorrentService`, `AnesaBridge` (bounded daemon thread pool
+  to avoid head-of-line blocking), `AnimeView` integration, manifest/ProGuard/Gradle
+  wiring.
+- Electron shell: sidecar manager (`anesa.js` cooldown-aware auto-restart on RPC,
+  SSE buffer reset on reconnect), `anesa-call` IPC, preload `anesaCall` /
+  `anesaOnEvent`, event forwarding and shutdown, `electron/build-sidecar.js`,
+  `package.json` (`build-sidecar`, `--ignore=^/anesa-core`,
+  `--asar.unpackDir=electron/bin`), `.gitignore`.
+- UI: `app/src/main/assets/view/torrent.js` and `torrent.css`, `#home_torrents`
+  header item and key/init hooks in `main.html` and `m.js`.
+- Licensing & CI: root `NOTICE` documenting BUSL-1.1 + Apache-2.0 combined
+  distribution; `.github/workflows/nightly-build.yml` updated for `main`/`master`,
+  Rust verification job, desktop sidecar build, and Android `cargo-ndk` setup.
 
-Remaining:
+Remaining / follow-up:
 
-- `assets/view/torrent.js` and `assets/view/torrent.css` (overlay, tabs, Files/Details,
-  settings, dedicated player overlay, subtitle rendering).
-- `main.html` / `m.js` header and key wiring for `#home_torrents`.
-- Electron sidecar retry hardening, packaging (`build-sidecar`, resource bundling),
-  root NOTICE/BUSL documentation and CI workflow steps.
+- Split desktop CI packaging by architecture so `arm64` builds compile a matching
+  `anesa-sidecar` binary instead of bundling the host-arch binary.
+- Run full Android APK build/device smoke test and Electron GUI runtime smoke test
+  (Play/Seek/Subtitles/Back/Menu/Retry/degraded mode).
 
 Verification:
 
-- Host: `cargo test --lib` (55 passed, 3 ignored), `cargo test --features sidecar`,
-  `cargo check --features jni --lib`.
-- Blocked locally: Android SDK/NDK/Gradle builds and device testing; Electron GUI
-  runtime testing (no display or installed `node_modules`). These rely on CI or a
-  device.
+- Earlier host baseline (prior commit): `cargo test --lib` (55 passed, 3 ignored),
+  `cargo test --features sidecar`, `cargo check --features jni --lib`.
+- Current container audit: `rustc`, `cargo`, `node`, `npm`, `java`, `python3`, and
+  Android SDK/NDK are not installed locally, so the new edits could not be
+  re-compiled or runtime-tested here. Static review of all changed Rust, Java,
+  JS, HTML, CSS, JSON, and workflow files completed; re-run `verify_anesa_core`
+  and build jobs in CI.

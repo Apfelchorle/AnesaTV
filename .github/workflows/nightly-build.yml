@@ -1,12 +1,37 @@
 name: Nightly Build
 on:
     push:
-        branches: master
+        branches: [ main, master ]
         paths:
           - 'app/build.gradle'
+          - 'anesa-core/**'
+          - 'app/src/main/assets/view/torrent.*'
+    pull_request:
+        branches: [ main, master ]
     workflow_dispatch:
 
 jobs:
+    verify_anesa_core:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: anesa-core
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Setup Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Run core unit tests
+              run: cargo test --lib
+
+            - name: Run sidecar integration tests
+              run: cargo test --features sidecar
+
+            - name: Check JNI bridge compilation
+              run: cargo check --features jni --lib
+
     release_desktop:
         strategy:
             matrix:
@@ -39,6 +64,12 @@ jobs:
 
             - name: Install app dependencies
               run: npm install
+
+            - name: Setup Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Build anesa-sidecar
+              run: npm run build-sidecar
             
             # - name: Build app (MacOS - arm64)
             #   if: matrix.platform == 'macos-latest'
@@ -173,6 +204,14 @@ jobs:
               with:
                 distribution: 'zulu'
                 java-version: 17
+
+            - name: Setup Rust toolchain for Android
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+            - name: Install cargo-ndk
+              run: cargo install cargo-ndk --locked
 
             - name: Setup Gradle
               uses: gradle/actions/setup-gradle@v3

@@ -9,8 +9,11 @@ import android.webkit.WebView;
 import org.json.JSONObject;
 
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Bridges AnimeTV's WebView `_JSAPI` to the Rust core on Android.
@@ -21,14 +24,26 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class AnesaBridge {
   private static final String TAG = "AnesaBridge";
-  private static final ExecutorService executor =
-      Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "anesa-call");
-        t.setDaemon(true);
-        return t;
-      });
+  private static final AtomicInteger threadSeq = new AtomicInteger(1);
+  private static final ExecutorService executor = buildExecutor();
   private static final Handler mainHandler = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean listenerAttached = new AtomicBoolean(false);
+
+  private static ExecutorService buildExecutor() {
+    ThreadPoolExecutor pool = new ThreadPoolExecutor(
+        2,
+        6,
+        30L,
+        TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(),
+        r -> {
+          Thread t = new Thread(r, "anesa-call-" + threadSeq.getAndIncrement());
+          t.setDaemon(true);
+          return t;
+        });
+    pool.allowCoreThreadTimeOut(true);
+    return pool;
+  }
 
   private static volatile Context appContext;
   private static volatile WebView webView;

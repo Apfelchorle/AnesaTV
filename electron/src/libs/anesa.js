@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 
 const anesa = {
+  app: null,
   proc: null,
   port: 0,
   token: "",
@@ -20,6 +21,8 @@ const anesa = {
   sseAbort: null,
   eventCallback: null,
   lastError: "Torrent engine is not running",
+  lastStartAttempt: 0,
+  lastStartMissingBinary: false,
   nextId: 1,
 
   binaryName() {
@@ -47,13 +50,20 @@ const anesa = {
   },
 
   async start(app, onEvent) {
+    if (app) this.app = app;
+    if (onEvent) this.eventCallback = onEvent;
     if (this.ready && this.proc) return true;
     if (this.startPromise) return this.startPromise;
-    this.eventCallback = onEvent || this.eventCallback;
+    const targetApp = app || this.app;
+    if (!targetApp) {
+      this.lastError = "Torrent engine is not initialized";
+      return false;
+    }
     this.stopping = false;
+    this.lastStartAttempt = Date.now();
     this.lastError = "Torrent engine is not running";
 
-    this.startPromise = this._start(app).finally(() => {
+    this.startPromise = this._start(targetApp).finally(() => {
       this.startPromise = null;
     });
     return this.startPromise;
@@ -62,12 +72,14 @@ const anesa = {
   async _start(app) {
     const candidates = this.candidates(app);
     if (candidates.length === 0) {
+      this.lastStartMissingBinary = true;
       this.lastError =
         "Torrent engine unavailable: anesa-sidecar binary not found. " +
         "Build it with `npm run build-sidecar` or set ANESA_SIDECAR_PATH.";
       console.warn("[anesa] " + this.lastError);
       return false;
     }
+    this.lastStartMissingBinary = false;
     const binary = candidates[0];
     const userData = app.getPath("userData");
     const configDir = path.join(userData, "anesa", "config");
@@ -202,6 +214,7 @@ const anesa = {
     let backoff = 500;
 
     const consume = async () => {
+      buffer = "";
       try {
         const response = await fetch(`http://127.0.0.1:${port}/events`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -248,6 +261,11 @@ const anesa = {
   async rpc(method, params) {
     if (!this.ready && this.startPromise) {
       try { await this.startPromise; } catch (e) {}
+    } else if (!this.ready && !this.stopping && this.app) {
+      const cooldown = this.lastStartMissingBinary ? 5000 : 1000;
+      if (Date.now() - this.lastStartAttempt >= cooldown) {
+        try { await this.start(this.app, this.eventCallback); } catch (e) {}
+      }
     }
     if (!this.ready || !this.proc || !this.port) {
       throw new Error(this.lastError || "Torrent engine unavailable");

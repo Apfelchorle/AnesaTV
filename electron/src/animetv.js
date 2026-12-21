@@ -44,6 +44,14 @@ const anesa = require("./libs/anesa.js");
 /* ignore connection limit on source domains */
 app.commandLine.appendSwitch('ignore-connections-limit', common.dns.join(", "));
 
+const forwardAnesaEvent = (event) => {
+  try {
+    if (main.win && !main.win.isDestroyed()) {
+      main.win.webContents.send('anesa-event', event);
+    }
+  } catch (e) {}
+};
+
 const main={
   initialized:false,
   init(){
@@ -114,6 +122,8 @@ const main={
       ipcMain.handle('anesa-call', async (e,d)=>{
         const method = d && typeof d.method === 'string' ? d.method : '';
         const params = d && d.params && typeof d.params === 'object' ? d.params : {};
+        if (!anesa.app) anesa.app = app;
+        if (!anesa.eventCallback) anesa.eventCallback = forwardAnesaEvent;
         return await anesa.rpc(method, params);
       });
       main.initialized=true;
@@ -265,13 +275,7 @@ common.configLoad();
 app.whenReady().then(() => {
   intercept.init();
   main.init();
-  anesa.start(app, (event) => {
-    try {
-      if (main.win && !main.win.isDestroyed()) {
-        main.win.webContents.send('anesa-event', event);
-      }
-    } catch (e) {}
-  });
+  anesa.start(app, forwardAnesaEvent);
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0){
       main.init();

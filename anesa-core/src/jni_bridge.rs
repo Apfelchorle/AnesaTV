@@ -22,7 +22,7 @@ use crate::core::{Core, CoreConfig, CoreEvent};
 struct NativeCore {
     runtime: Runtime,
     core: Arc<Core>,
-    events: Mutex<broadcast::Receiver<CoreEvent>>,
+    events: tokio::sync::Mutex<broadcast::Receiver<CoreEvent>>,
 }
 
 static REGISTRY: OnceLock<Mutex<HashMap<u64, Arc<NativeCore>>>> = OnceLock::new();
@@ -150,7 +150,7 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeI
     let native = Arc::new(NativeCore {
         runtime,
         core,
-        events: Mutex::new(events),
+        events: tokio::sync::Mutex::new(events),
     });
 
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
@@ -225,10 +225,7 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeP
     }
 
     let event = native.runtime.block_on(async {
-        let mut receiver = native
-            .events
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut receiver = native.events.lock().await;
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());

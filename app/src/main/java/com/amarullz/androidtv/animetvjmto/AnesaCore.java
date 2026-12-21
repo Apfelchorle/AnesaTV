@@ -18,8 +18,17 @@ import java.io.File;
 public final class AnesaCore {
   private static final String TAG = "AnesaCore";
 
+  private static final String loadError;
+
   static {
-    System.loadLibrary("anesa_core");
+    String err = null;
+    try {
+      System.loadLibrary("anesa_core");
+    } catch (Throwable t) {
+      err = t.getMessage() != null ? t.getMessage() : t.toString();
+      Log.e(TAG, "Failed to load libanesa_core.so: " + err, t);
+    }
+    loadError = err;
   }
 
   public interface EventListener {
@@ -51,6 +60,9 @@ public final class AnesaCore {
   }
 
   public static synchronized void start(Context context) {
+    if (loadError != null) {
+      throw new IllegalStateException("Torrent native library unavailable: " + loadError);
+    }
     if (running && handle != 0) {
       ensureEventThread(handle);
       return;
@@ -127,13 +139,26 @@ public final class AnesaCore {
     eventThread.start();
   }
 
-  /** Run a core method. Returns the JSON envelope. */
-  public static synchronized String call(String method, String paramsJson) {
-    if (handle == 0 || !running) {
-      return "{\"ok\":false,\"error\":\"Torrent core is not running\"}";
+  /**
+   * Run a core method. Returns the JSON envelope.
+   *
+   * Intentionally does not hold the class monitor across `nativeCall` so slow
+   * operations (e.g. incoming-port probe, magnet metadata fetch) cannot block
+   * concurrent UI calls or shutdown.
+   */
+  public static String call(String method, String paramsJson) {
+    if (loadError != null) {
+      return errorEnvelope("Torrent native library unavailable: " + loadError);
+    }
+    final long currentHandle;
+    synchronized (AnesaCore.class) {
+      if (handle == 0 || !running) {
+        return "{\"ok\":false,\"error\":\"Torrent core is not running\"}";
+      }
+      currentHandle = handle;
     }
     try {
-      return nativeCall(handle, method, paramsJson == null ? "{}" : paramsJson);
+      return nativeCall(currentHandle, method, paramsJson == null ? "{}" : paramsJson);
     } catch (Throwable t) {
       Log.e(TAG, "nativeCall failed for " + method, t);
       return errorEnvelope(t.getMessage() != null ? t.getMessage() : t.toString());

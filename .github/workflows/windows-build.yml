@@ -1,0 +1,164 @@
+name: Windows Build
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'anesa-core/**'
+      - 'electron/**'
+      - 'app/src/main/assets/view/**'
+      - 'package.json'
+      - '.github/workflows/windows-build.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'anesa-core/**'
+      - 'electron/**'
+      - 'app/src/main/assets/view/**'
+      - 'package.json'
+      - '.github/workflows/windows-build.yml'
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Target Windows architecture'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - x64
+          - arm64
+      build_installer:
+        description: 'Build Squirrel .exe installer (x64)'
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  build_windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: windows-latest
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.arch == 'all' ||
+      github.event.inputs.arch == matrix.arch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            rust_target: x86_64-pc-windows-msvc
+            pack_script: pack-win-x64
+            build_dir: AnimeTV-win32-x64
+          - arch: arm64
+            rust_target: aarch64-pc-windows-msvc
+            pack_script: pack-win-arm64
+            build_dir: AnimeTV-win32-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Get npm cache directory
+        id: npm-cache-dir
+        shell: bash
+        run: echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache npm packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.npm-cache-dir.outputs.dir }}
+          key: windows-node-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            windows-node-
+
+      - name: Install app dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: anesa-core -> target
+          key: windows-${{ matrix.rust_target }}
+
+      - name: Run anesa-core tests (x64)
+        if: matrix.arch == 'x64'
+        working-directory: anesa-core
+        run: |
+          cargo test --lib
+          cargo test --features sidecar
+
+      - name: Build anesa-sidecar (${{ matrix.rust_target }})
+        run: node electron/build-sidecar.js --target ${{ matrix.rust_target }}
+
+      - name: Verify sidecar binary
+        shell: pwsh
+        run: |
+          $bin = "electron/bin/anesa-sidecar.exe"
+          if (-not (Test-Path $bin)) {
+            throw "Missing sidecar binary: $bin"
+          }
+          $item = Get-Item $bin
+          Write-Host "Sidecar ready: $($item.FullName) ($($item.Length) bytes)"
+
+      - name: Package Electron app (${{ matrix.arch }})
+        run: npm run ${{ matrix.pack_script }}
+
+      - name: Verify unpacked sidecar in Electron bundle
+        shell: pwsh
+        run: |
+          $unpacked = "electron/builds/${{ matrix.build_dir }}/resources/app.asar.unpacked/electron/bin/anesa-sidecar.exe"
+          if (-not (Test-Path $unpacked)) {
+            throw "Sidecar was not unpacked into Electron bundle: $unpacked"
+          }
+          $item = Get-Item $unpacked
+          Write-Host "Bundled sidecar: $($item.FullName) ($($item.Length) bytes)"
+
+      - name: Create portable zip (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          $src = "electron/builds/${{ matrix.build_dir }}/*"
+          $zip = "electron/builds/${{ matrix.build_dir }}-portable.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $src -DestinationPath $zip -CompressionLevel Optimal
+          Write-Host "Created portable archive: $zip ($((Get-Item $zip).Length) bytes)"
+
+      - name: Build Windows installer (x64)
+        if: >-
+          matrix.arch == 'x64' &&
+          (github.event_name != 'workflow_dispatch' || github.event.inputs.build_installer)
+        run: npx electron-installer-windows --src electron/builds/AnimeTV-win32-x64 --config electron/win-config.json
+
+      - name: Upload portable zip (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: animetv-win32-${{ matrix.arch }}-portable
+          path: electron/builds/${{ matrix.build_dir }}-portable.zip
+          if-no-files-found: error
+
+      - name: Upload Windows installer (x64)
+        if: >-
+          matrix.arch == 'x64' &&
+          (github.event_name != 'workflow_dispatch' || github.event.inputs.build_installer)
+        uses: actions/upload-artifact@v4
+        with:
+          name: animetv-win32-x64-installer
+          path: electron/builds/*.exe
+          if-no-files-found: error
+
+      - name: Upload sidecar binary (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: anesa-sidecar-win32-${{ matrix.arch }}
+          path: electron/bin/anesa-sidecar.exe
+          if-no-files-found: error

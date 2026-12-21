@@ -69,6 +69,7 @@ pub struct Core {
     torrent: TorrentState,
     events: broadcast::Sender<CoreEvent>,
     engine_available: bool,
+    default_download_dir: PathBuf,
 }
 
 impl Core {
@@ -117,7 +118,7 @@ impl Core {
 
         let (torrent, engine_available) = match start_rqbit(
             snapshot.torrent_settings.clone(),
-            download_dir,
+            download_dir.clone(),
             library_path,
             cache_dir,
             net.handle(),
@@ -141,6 +142,7 @@ impl Core {
             torrent,
             events,
             engine_available,
+            default_download_dir: download_dir,
         }))
     }
 
@@ -185,11 +187,17 @@ impl Core {
             "version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
             "status" => {
                 let stream_port = self.torrent.backend().stream_port();
+                let download_dir = self
+                    .settings
+                    .get()
+                    .torrent_path
+                    .filter(|p| !p.trim().is_empty())
+                    .unwrap_or_else(|| self.default_download_dir.to_string_lossy().into_owned());
                 to_json(json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "engine": self.engine_available,
                     "streamPort": stream_port,
-                    "downloadDir": self.settings.get().torrent_path,
+                    "downloadDir": download_dir,
                 }))
             }
             "get_settings" => to_json(self.settings.get()),

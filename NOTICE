@@ -1,0 +1,18 @@
+AnimeTV / AnesaTV Third-Party and Mixed Licensing Notice
+========================================================
+
+This repository contains components under two licenses:
+
+1. Original AnimeTV code
+   Copyright 2023-2024 Ahmad Amarullah (amarullz.com) and AnimeTV contributors.
+   Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+2. anesa-core (shared Rust torrent streaming backend)
+   Derived from Anesa (https://github.com/Apfelchorle/anesa).
+   Licensed under the Business Source License 1.1 (BUSL-1.1) — see anesa-core/LICENSE.
+
+Combined Distribution
+---------------------
+The combined distribution that bundles anesa-core (via libanesa_core.so on Android
+or anesa-sidecar on desktop) with AnimeTV is distributed under the terms of
+BUSL-1.1, with the original Apache-2.0 copyright notices and LICENSE preserved.

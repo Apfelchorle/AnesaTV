@@ -13916,6 +13916,7 @@ const home={
     $('home_mylist'),
     $('home_schedule'),
     $('home_settings'),
+    $('home_torrents'),
     $('home_logo')
     
   ],
@@ -15226,11 +15227,11 @@ const home={
     home.sidebar.opentype=0;
     if (pb.cfg_data.directsidebar){
       $('sidebar').classList.remove('active');
-      home.header_items[5]=$('sidebar');
+      home.header_items[6]=$('sidebar');
     }
     else{
       $('home_logo').classList.remove("active");
-      home.header_items[5]=$('home_logo');
+      home.header_items[6]=$('home_logo');
     }
   },
   init_sidebar:function(){
@@ -15348,6 +15349,11 @@ const home={
     home.update_homepages(pb.cfg_data.homylist?1:0);
     home.init_discord_message();
     home.init_sidebar();
+    try{
+      if (window.AnesaUI && typeof AnesaUI.init === 'function'){
+        AnesaUI.init();
+      }
+    }catch(e){}
 
     home.home_scroll_mask.onscroll=function(){
       if (this.scrollTop>window.outerWidth*0.05){
@@ -17800,7 +17806,7 @@ const home={
           home.header_keycb(home.home_header,KENTER);  
         }
       }
-      else if (hsel==5){
+      else if (hsel==6){
         clk();
         $('sidebar').classList.add('active');
         home.sidebar.onsidebar=true;
@@ -17838,7 +17844,7 @@ const home={
         }
       }
       if (pb.cfg_data.directsidebar){
-        home.sidebar.onsidebar=(hsel==5);
+        home.sidebar.onsidebar=(hsel==6);
         home.sidebar.opentype=0;
       }
       home.header_items_selected=hsel;
@@ -17957,13 +17963,18 @@ const home={
         home.settings.open(0);
       }
       else if (sel==5){
+        if (window.AnesaUI && typeof AnesaUI.open === 'function'){
+          AnesaUI.open();
+        }
+      }
+      else if (sel==6){
         if (!pb.cfg_data.directsidebar){
           $('sidebar').classList.add('active');
           home.sidebar.onsidebar=true;
           home.sidebar.opentype=1;
         }
       }
-      else if (sel==6){
+      else if (sel==7){
         home.search.voiceSearch(1);
       }
     }
@@ -18146,6 +18157,9 @@ const home={
     }
     if (_MAL.onpopup){
       return _MAL.pop_keycb(c);
+    }
+    if (window.AnesaUI && typeof AnesaUI.onKey === 'function' && AnesaUI.onKey(c)){
+      return true;
     }
     if (home.onsearch){
       return home.search_keycb(c);

@@ -20,4 +20,5 @@ keystore/debug.keystore
 /electron/builds
 .idea/deploymentTargetSelector.xml
 electron/src/version.js
+electron/bin
 anesa-core/target

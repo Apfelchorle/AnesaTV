@@ -1,0 +1,632 @@
+/*
+ * AnimeTV Torrent UI & Dedicated Player Overlay (anesa-core)
+ * Matches AnimeTV's CSS variables and z-index layering:
+ *   #anesa_ui     : 21000
+ *   #anesa_player : 22000
+ *   #popupcontainer.active.onpopup : 48888
+ *   #listorder    : 49999
+ *   #animetv_toast: 99999999
+ */
+
+.animetv_header_banner #home_torrents {
+  float: right;
+  padding: 0;
+  width: 4vw;
+  line-height: 4vw;
+  text-align: center;
+  margin-left: 1vw;
+  position: relative;
+}
+.animetv_header_banner #home_torrents c {
+  font-size: var(--fs-22vw);
+  line-height: 4vw;
+}
+.animetv_header .animetv_header_banner #home_torrents:after {
+  font-size: var(--fs-11vw);
+  content: attr(title);
+  display: block;
+  position: absolute;
+  bottom: -3.5vw;
+  left: -1.5vw;
+  right: -1.5vw;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  line-height: 2.2vw;
+  border-radius: 0.4vw;
+  transform: scale(0.8);
+  opacity: 0;
+  visibility: hidden;
+  transition: var(--transition-3s);
+  text-shadow: 0 0.1vw 0.1vw #000 !important;
+  outline: none;
+}
+.istouch .animetv_header.active .animetv_header_banner #home_torrents:hover:after,
+.animetv_header.active .animetv_header_banner #home_torrents.active:after {
+  visibility: visible;
+  opacity: 1;
+  transform: scale(1);
+}
+.istouch .animetv_header.active .animetv_header_banner #home_torrents:not(:hover):after {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+/* ----------------------------- Main Overlay ----------------------------- */
+#anesa_ui {
+  position: fixed;
+  inset: 0;
+  z-index: 21000;
+  display: none;
+  flex-direction: column;
+  background: radial-gradient(circle at top right, rgba(102, 0, 136, 0.32), transparent 45%),
+              linear-gradient(180deg, #0b0610 0%, #030004 100%);
+  color: #f3eff7;
+  font-family: 'robotoc', sans-serif;
+  overflow: hidden;
+}
+#anesa_ui.active {
+  display: flex;
+}
+
+.anesa_header {
+  display: flex;
+  align-items: center;
+  gap: 1.2vw;
+  padding: 1.2vw 2.4vw;
+  background: rgba(14, 7, 20, 0.92);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+.anesa_brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6vw;
+  font-size: var(--fs-17vw);
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+}
+.anesa_brand c {
+  color: var(--accent-1, #c5f);
+  font-size: var(--fs-20vw);
+}
+.anesa_status {
+  font-size: var(--fs-10vw);
+  padding: 0.25vw 0.7vw;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cfc6d9;
+  white-space: nowrap;
+}
+.anesa_status.ready {
+  background: rgba(46, 204, 113, 0.2);
+  color: #8bf0b3;
+}
+.anesa_status.degraded {
+  background: rgba(241, 196, 15, 0.2);
+  color: #f7dc6f;
+}
+.anesa_status.unavailable {
+  background: rgba(231, 76, 60, 0.22);
+  color: #ff9b90;
+}
+
+.anesa_tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.6vw;
+  margin-left: auto;
+}
+.anesa_tab {
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.06);
+  color: #d7cee0;
+  font-size: var(--fs-11vw);
+  padding: 0.5vw 1.1vw;
+  border-radius: 0.45vw;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+.anesa_tab:hover,
+.anesa_tab.active {
+  background: var(--primary-2, #608);
+  border-color: var(--accent-1, #c5f);
+  color: #fff;
+}
+
+.anesa_close {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  width: 2.6vw;
+  height: 2.6vw;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 0.45vw;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.anesa_close:hover {
+  background: rgba(231, 76, 60, 0.45);
+}
+
+.anesa_pane {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1.4vw 2.4vw 2vw;
+  min-height: 0;
+}
+
+.anesa_view_bar {
+  display: flex;
+  align-items: center;
+  gap: 0.9vw;
+  margin-bottom: 1vw;
+  padding-bottom: 0.6vw;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.anesa_view_title {
+  font-size: var(--fs-14vw);
+  font-weight: 700;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.anesa_back_btn {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: var(--fs-10vw);
+  padding: 0.35vw 0.8vw;
+  border-radius: 0.4vw;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3vw;
+  flex-shrink: 0;
+}
+.anesa_back_btn:hover {
+  background: var(--primary-2, #608);
+}
+
+.anesa_banner {
+  background: rgba(231, 76, 60, 0.16);
+  border: 1px solid rgba(231, 76, 60, 0.42);
+  color: #ffd5d0;
+  padding: 0.9vw 1.2vw;
+  border-radius: 0.5vw;
+  margin-bottom: 1vw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1vw;
+  font-size: var(--fs-11vw);
+}
+.anesa_banner.warn {
+  background: rgba(241, 196, 15, 0.14);
+  border-color: rgba(241, 196, 15, 0.4);
+  color: #faeaab;
+}
+.anesa_banner.info {
+  background: rgba(197, 85, 255, 0.14);
+  border-color: rgba(197, 85, 255, 0.35);
+  color: #e9ccf7;
+}
+
+.anesa_list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55vw;
+}
+
+.anesa_row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1vw;
+  padding: 0.85vw 1.1vw;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0.55vw;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+.anesa_row:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.anesa_row.active {
+  background: rgba(102, 0, 136, 0.46);
+  border-color: var(--accent-1, #c5f);
+  box-shadow: 0 0 0 1px rgba(204, 85, 255, 0.35);
+}
+.anesa_row.static {
+  cursor: default;
+}
+
+.anesa_row_main {
+  flex: 1;
+  min-width: 0;
+}
+.anesa_row_title {
+  font-size: var(--fs-12vw);
+  font-weight: 600;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.anesa_row_sub {
+  margin-top: 0.28vw;
+  font-size: var(--fs-10vw);
+  color: #bcb2c8;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7vw;
+  align-items: center;
+}
+.anesa_row_value {
+  font-size: var(--fs-11vw);
+  color: var(--accent-1, #c5f);
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 34vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.anesa_badge {
+  display: inline-block;
+  font-size: var(--fs-8vw);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.12vw 0.45vw;
+  border-radius: 0.25vw;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e9e2f2;
+}
+.anesa_badge.video {
+  background: rgba(46, 204, 113, 0.22);
+  color: #8bf0b3;
+}
+.anesa_badge.bg {
+  background: rgba(52, 152, 219, 0.24);
+  color: #8fd3ff;
+}
+.anesa_badge.cached {
+  background: rgba(241, 196, 15, 0.2);
+  color: #f7dc6f;
+}
+
+.anesa_prog {
+  width: 100%;
+  height: 0.35vw;
+  min-height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  margin-top: 0.45vw;
+}
+.anesa_prog > b {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary-3, #80a), var(--accent-1, #c5f));
+  border-radius: 999px;
+}
+
+.anesa_row_actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4vw;
+  flex-shrink: 0;
+}
+.anesa_btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f3eff7;
+  font-size: var(--fs-10vw);
+  padding: 0.32vw 0.68vw;
+  border-radius: 0.38vw;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.anesa_btn:hover {
+  background: var(--primary-2, #608);
+  border-color: var(--accent-1, #c5f);
+  color: #fff;
+}
+.anesa_btn.danger:hover {
+  background: rgba(231, 76, 60, 0.55);
+  border-color: #ff8f82;
+}
+
+.anesa_section_label {
+  font-size: var(--fs-10vw);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #9e91ad;
+  margin: 1vw 0 0.45vw;
+}
+.anesa_empty {
+  padding: 2vw;
+  text-align: center;
+  color: #a99db7;
+  font-size: var(--fs-12vw);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  border-radius: 0.6vw;
+}
+
+.anesa_kv {
+  display: grid;
+  grid-template-columns: minmax(140px, 16vw) 1fr;
+  gap: 0.45vw 1vw;
+  padding: 0.9vw 1.1vw;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0.55vw;
+  font-size: var(--fs-11vw);
+}
+.anesa_kv_k {
+  color: #a699b5;
+}
+.anesa_kv_v {
+  color: #fff;
+  word-break: break-word;
+}
+
+.anesa_footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.2vw;
+  padding: 0.75vw 2.4vw;
+  background: rgba(10, 5, 16, 0.94);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: var(--fs-10vw);
+  color: #aea2bc;
+  flex-shrink: 0;
+}
+.anesa_footer b {
+  color: #fff;
+}
+
+/* ---------------------------- Player Overlay ---------------------------- */
+body.anesa_playing #anesa_ui,
+body.anesa_playing #animebg,
+body.anesa_playing #home {
+  display: none !important;
+}
+
+#anesa_player {
+  position: fixed;
+  inset: 0;
+  z-index: 22000;
+  display: none;
+  background: transparent;
+  overflow: hidden;
+  font-family: 'robotoc', sans-serif;
+}
+#anesa_player.active {
+  display: block;
+}
+#anesa_player.electron_mode {
+  background: #000;
+}
+#anesa_player_frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+  background: #000;
+  z-index: 1;
+}
+
+#anesa_subtitles {
+  position: absolute;
+  left: 5vw;
+  right: 5vw;
+  top: 4vh;
+  bottom: 12vh;
+  pointer-events: none;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  text-align: center;
+}
+#anesa_subtitles.align-top {
+  justify-content: flex-start;
+}
+#anesa_subtitles.align-middle {
+  justify-content: center;
+}
+#anesa_subtitles.align-left {
+  align-items: flex-start;
+  text-align: left;
+}
+#anesa_subtitles.align-right {
+  align-items: flex-end;
+  text-align: right;
+}
+.anesa_sub_cue {
+  display: inline-block;
+  max-width: 90%;
+  padding: 0.25vw 0.7vw;
+  border-radius: 0.3vw;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  font-size: var(--fs-20vw);
+  font-weight: 600;
+  line-height: 1.32;
+  text-shadow: 0 2px 4px #000, 0 0 2px #000;
+  margin-top: 0.25vw;
+}
+
+#anesa_player_controls {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, transparent 25%, transparent 65%, rgba(0, 0, 0, 0.86) 100%);
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+#anesa_player.controls_hidden #anesa_player_controls {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.anesa_player_top {
+  display: flex;
+  align-items: center;
+  gap: 1vw;
+  padding: 1.4vw 2.2vw;
+}
+.anesa_player_title {
+  font-size: var(--fs-14vw);
+  font-weight: 700;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.anesa_player_sub_status {
+  font-size: var(--fs-10vw);
+  color: #e6d8f5;
+  white-space: nowrap;
+}
+
+.anesa_player_bottom {
+  padding: 1.4vw 2.2vw 1.8vw;
+}
+.anesa_seek_wrap {
+  display: flex;
+  align-items: center;
+  gap: 1vw;
+  margin-bottom: 0.9vw;
+}
+.anesa_time {
+  font-size: var(--fs-11vw);
+  color: #eee;
+  min-width: 4.5vw;
+  font-variant-numeric: tabular-nums;
+}
+.anesa_time.right {
+  text-align: right;
+}
+.anesa_seek_bar {
+  position: relative;
+  flex: 1;
+  height: 0.55vw;
+  min-height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  overflow: hidden;
+}
+.anesa_seek_buf {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.35);
+}
+.anesa_seek_val {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--accent-1, #c5f);
+}
+
+.anesa_ctrl_row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7vw;
+  flex-wrap: wrap;
+}
+.anesa_ctrl_btn {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(20, 12, 28, 0.8);
+  color: #fff;
+  font-size: var(--fs-11vw);
+  padding: 0.45vw 0.95vw;
+  border-radius: 0.45vw;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35vw;
+}
+.anesa_ctrl_btn:hover,
+.anesa_ctrl_btn:focus {
+  background: var(--primary-2, #608);
+  border-color: var(--accent-1, #c5f);
+  outline: none;
+}
+
+@media all and (orientation: portrait) {
+  .animetv_header .animetv_header_banner #home_torrents:after {
+    display: none !important;
+  }
+  .animetv_header_banner #home_torrents {
+    padding: 1vh;
+    width: 3vh;
+    line-height: 3vh;
+  }
+  .animetv_header_banner #home_torrents c {
+    margin: 0 !important;
+    display: inline-block !important;
+  }
+  .anesa_header {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    gap: 8px;
+  }
+  .anesa_tabs {
+    margin-left: 0;
+    width: 100%;
+    overflow-x: auto;
+  }
+  .anesa_tab,
+  .anesa_btn,
+  .anesa_ctrl_btn,
+  .anesa_back_btn {
+    font-size: 13px;
+    padding: 6px 10px;
+  }
+  .anesa_row {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 10px 12px;
+  }
+  .anesa_row_title {
+    font-size: 14px;
+    white-space: normal;
+  }
+  .anesa_row_sub,
+  .anesa_row_value {
+    font-size: 12px;
+    max-width: 100%;
+  }
+  .anesa_kv {
+    grid-template-columns: 1fr;
+    font-size: 12px;
+  }
+  .anesa_footer {
+    display: none;
+  }
+  .anesa_sub_cue {
+    font-size: 16px;
+  }
+}
