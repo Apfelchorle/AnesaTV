@@ -19264,7 +19264,7 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
       );
       var lid='';
       var lstate=0;
-      var root_url=isanilist?'https://animetv.amarullz.com/anilist':'https://animetv.amarullz.com/mal';
+      var root_url=isanilist?'https://cqn.pages.dev/anilist':'https://animetv.amarullz.com/mal';
       function delLid(){
         var uriv=root_url+'/check?lid='+lid+"&del="+$tick();
         $ap(uriv, function(r){});
