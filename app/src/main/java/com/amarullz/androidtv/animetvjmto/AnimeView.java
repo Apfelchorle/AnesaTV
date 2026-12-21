@@ -312,6 +312,42 @@ import javax.crypto.spec.SecretKeySpec;
     return false;
   }
 
+  /** Reject resolved addresses that reach local or private networks. */
+  private static boolean isBlockedProxyAddress(java.net.InetAddress address) {
+    if (address == null
+        || address.isAnyLocalAddress()
+        || address.isLoopbackAddress()
+        || address.isLinkLocalAddress()
+        || address.isSiteLocalAddress()
+        || address.isMulticastAddress()) {
+      return true;
+    }
+    byte[] b = address.getAddress();
+    if (b.length == 4) {
+      int o0 = b[0] & 0xff;
+      int o1 = b[1] & 0xff;
+      if (o0 == 0 || o0 >= 240) return true;
+      if (o0 == 100 && o1 >= 64 && o1 <= 127) return true;
+    } else if (b.length == 16) {
+      boolean mapped = true;
+      for (int i = 0; i < 10; i++) {
+        if (b[i] != 0) { mapped = false; break; }
+      }
+      if (mapped && (b[10] & 0xff) == 0xff && (b[11] & 0xff) == 0xff) {
+        try {
+          return isBlockedProxyAddress(java.net.InetAddress.getByAddress(
+              new byte[]{b[12], b[13], b[14], b[15]}));
+        } catch (Exception ignored) {
+          return true;
+        }
+      }
+      int s0 = ((b[0] & 0xff) << 8) | (b[1] & 0xff);
+      // 6to4, Teredo, NAT64.
+      if (s0 == 0x2002 || s0 == 0x2001 || s0 == 0x0064) return true;
+    }
+    return false;
+  }
+
   /** Cookies/authorization only go to the services that own them. */
   private static boolean proxyCredentialsAllowed(String host) {
     host = host == null ? "" : host.toLowerCase();
@@ -1074,6 +1110,16 @@ import javax.crypto.spec.SecretKeySpec;
             return aApi.badRequest;
           }
           allowProxyCredentials = proxyCredentialsAllowed(ptHost);
+          java.net.InetAddress[] resolved = java.net.InetAddress.getAllByName(ptHost);
+          if (resolved.length == 0) {
+            return aApi.badRequest;
+          }
+          for (java.net.InetAddress address : resolved) {
+            if (isBlockedProxyAddress(address)) {
+              Log.w(_TAG, "BLOCKED PROXY ADDRESS: " + proxy_url + " -> " + address);
+              return aApi.badRequest;
+            }
+          }
         } catch (Exception pe) {
           Log.w(_TAG, "INVALID PROXY URL: " + proxy_url);
           return aApi.badRequest;
@@ -1125,6 +1171,8 @@ import javax.crypto.spec.SecretKeySpec;
         String noHeaderProxy = request.getRequestHeaders().get("X-NoH-Proxy");
 
         AnimeApi.Http http=new AnimeApi.Http(proxy_url);
+        /* Only the trusted metadata services may follow redirects. */
+        http.setFollowRedirects(allowProxyCredentials);
         if (hostStream!=null){
           String[] h=hostStream.split("\\.");
           String hostProx = h[h.length-2]+"."+h[h.length-1];

@@ -607,6 +607,14 @@ public class AnimeApi extends WebViewClient {
     public String[] ctype=null;
 
     public boolean nocache=false;
+    private boolean followRedirects=true;
+
+    public void setFollowRedirects(boolean follow){
+      followRedirects=follow;
+      if (http!=null){
+        http.setInstanceFollowRedirects(follow);
+      }
+    }
     public Http(String url){
       if (Conf.HTTP_CLIENT>0){
         // Generic HttpURLConnection
@@ -718,7 +726,11 @@ public class AnimeApi extends WebViewClient {
               .noCache().noStore().noTransform().immutable().build();
           req.cacheControl(cc);
         }
-        res = httpClient.newCall(req.build()).execute();
+        OkHttpClient callClient=httpClient;
+        if (!followRedirects){
+          callClient=httpClient.newBuilder().followRedirects(false).build();
+        }
+        res = callClient.newCall(req.build()).execute();
         body = new ByteArrayOutputStream();
         if (res.body() != null) {
           body.write(Objects.requireNonNull(res.body()).bytes());

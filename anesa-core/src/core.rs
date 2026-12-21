@@ -257,12 +257,14 @@ impl Core {
                 let id = params
                     .get("id")
                     .ok_or_else(|| "Missing torrent identifier".to_string())?;
-                let source = TorrentSource::from_json(id)?;
+                let mut source = TorrentSource::from_json(id)?;
                 if let TorrentSource::Url(url) = &source {
                     if url.starts_with("magnet:?") {
                         validate_torrent_identifier(url)?;
                     } else if url.starts_with("http://") || url.starts_with("https://") {
-                        validate_remote_fetch_url(url)?;
+                        /* Fetch .torrent URLs ourselves: librqbit's internal
+                           HTTP client bypasses the public-IP resolver. */
+                        source = TorrentSource::Bytes(fetch_torrent_bytes(&self.net, url).await?);
                     } else {
                         validate_torrent_identifier(url)?;
                     }
@@ -457,6 +459,62 @@ fn emit_subtitle_cue(
         event: EVENT_TORRENT_SUBTITLE.to_string(),
         payload,
     });
+}
+
+/// Upper bound for a `.torrent` file fetched over HTTP.
+const MAX_TORRENT_FILE: usize = 32 * 1024 * 1024;
+
+/// Fetch a remote `.torrent` through the public-IP-filtered client, validating
+/// every redirect hop, and return its bytes.
+async fn fetch_torrent_bytes(net: &NetState, raw: &str) -> Result<Vec<u8>, String> {
+    let clients = net.clients();
+    let mut url = validate_remote_fetch_url(raw)?;
+    for _ in 0..5 {
+        let response = clients
+            .proxy
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|error| format!("Failed to fetch torrent: {error}"))?;
+        let status = response.status();
+        if status.is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "Redirect without Location".to_string())?;
+            url = url
+                .join(location)
+                .map_err(|error| format!("Invalid redirect: {error}"))?;
+            url = validate_remote_fetch_url(url.as_str())?;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("Torrent download failed: HTTP {status}"));
+        }
+        if let Some(length) = response.content_length() {
+            if length > MAX_TORRENT_FILE as u64 {
+                return Err("Torrent file is too large".into());
+            }
+        }
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("Failed to read torrent: {error}"))?
+        {
+            if body.len() + chunk.len() > MAX_TORRENT_FILE {
+                return Err("Torrent file is too large".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if body.is_empty() {
+            return Err("Torrent file is empty".into());
+        }
+        return Ok(body);
+    }
+    Err("Too many redirects".into())
 }
 
 fn to_json<T: Serialize>(value: T) -> Result<Value, String> {

@@ -41,8 +41,19 @@ https.globalAgent = new https.Agent({
   maxTotalSockets:256,
   keepAlive: true,
   lookup: (hostname, options, callback) => {
+    /* Never resolve to loopback/private addresses, whatever the resolver. */
+    const finish = (err, addresses) => {
+      if (err) return callback(err, null);
+      const list = Array.isArray(addresses) ? addresses : (addresses ? [addresses] : []);
+      const safe = list.filter(a => !intercept.isBlockedAddress(a.address));
+      if (!safe.length) {
+        return callback(new Error('host resolves only to non-public addresses'), null);
+      }
+      if (options && options.all) return callback(null, safe);
+      return callback(null, safe[0]);
+    };
     if (common.main.vars.httpclient==2){
-      return dns.lookup(hostname, options, callback);
+      return dns.lookup(hostname, options, finish);
     }
     var doh_dns=(common.main.vars.httpclient==0)?dns_google:dns_cloudflare;
     doh_dns.resolve(hostname, 'A')
@@ -54,10 +65,10 @@ https.globalAgent = new https.Agent({
             family: (record[i].type)==1?4:6
           });
         }
-        callback(undefined,a);
+        finish(undefined,a);
       })
       .catch(function (err) {
-        callback(true,null);
+        finish(true,null);
       });
   }
 });
@@ -191,10 +202,9 @@ const intercept={
       host==='myanimelist.net'||host.endsWith('.myanimelist.net');
   },
 
-  /* SSRF guard for the renderer-driven /__proxy/ endpoint. */
-  isBlockedTarget(target){
-    if (!target || (target.protocol!=='http:' && target.protocol!=='https:')) return true;
-    let host=target.hostname.toLowerCase();
+  /* Block loopback/private/link-local addresses in any literal form. */
+  isBlockedAddress(host){
+    host=String(host||'').toLowerCase();
     if (host.startsWith('[') && host.endsWith(']')) host=host.slice(1,-1);
     if (host==='localhost'||host.endsWith('.localhost')||host.endsWith('.local')) return true;
     const ipv4=host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -209,14 +219,37 @@ const intercept={
       return false;
     }
     if (host.includes(':')){
-      if (host==='::'||host==='::1') return true;
+      if (host.startsWith('::')) return true;
       if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
       if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
-      if (/^::ffff:/.test(host)) return true;
       if (/^2002:/.test(host)) return true;
       if (/^64:ff9b::/.test(host)) return true;
     }
     return false;
+  },
+
+  /* SSRF guard for the renderer-driven /__proxy/ endpoint. */
+  isBlockedTarget(target){
+    if (!target || (target.protocol!=='http:' && target.protocol!=='https:')) return true;
+    return intercept.isBlockedAddress(target.hostname);
+  },
+
+  /* Literal + resolved-address check before fetching a target. */
+  async checkTarget(target){
+    if (intercept.isBlockedTarget(target)) return false;
+    let host=target.hostname.toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) host=host.slice(1,-1);
+    if (require('net').isIP(host)) return true;
+    try{
+      const addresses=await dns.promises.lookup(host,{all:true,verbatim:true});
+      if (!addresses.length) return false;
+      for (const entry of addresses){
+        if (intercept.isBlockedAddress(entry.address)) return false;
+      }
+      return true;
+    }catch(e){
+      return false;
+    }
   },
 
   /* generic fetch */
@@ -224,15 +257,39 @@ const intercept={
     return net.fetch(req,{ bypassCustomProtocolHandlers:true} );
   },
 
-  async fetchUrl(url, req, method, body){
+  async fetchUrl(url, req, method, body, hop){
+    hop=hop||0;
+    if (hop>5){
+      throw new Error("Too many redirects");
+    }
+    const target=new URL(url);
+    if (!(await intercept.checkTarget(target))){
+      throw new Error("Blocked proxy target");
+    }
     req.headers.set('X-Bypass-Req',intercept.bypassToken);
-    return net.fetch(url,{
+    const res=await net.fetch(url,{
       method: method?method:req.method,
       headers: req.headers,
       body: body?body:req.body,
       duplex: 'half',
+      redirect: 'manual',
       bypassCustomProtocolHandlers: false
     });
+    if ([301,302,303,307,308].indexOf(res.status)>-1){
+      const location=res.headers.get('location');
+      if (location){
+        let nextMethod=method?method:req.method;
+        let nextBody=body;
+        if (res.status===303 || ((res.status===301||res.status===302) && nextMethod!=='GET')){
+          nextMethod='GET';
+          nextBody=undefined;
+        }
+        return intercept.fetchUrl(
+          new URL(location,url).toString(), req, nextMethod, nextBody, hop+1
+        );
+      }
+    }
+    return res;
   },
 
   /* fetch with injected string */
@@ -274,7 +331,9 @@ const intercept={
       let opt={
         method: req.method,
         url: req.url,
-        headers: hdr
+        headers: hdr,
+        maxRedirects: 0,
+        validateStatus: function(status){ return status>=200 && status<400; }
       };
       if (req.body){
         opt.data=await intercept.streamToString(req.body);
@@ -390,7 +449,7 @@ const intercept={
         } catch (error) {
           return intercept.fetchError();
         }
-        if (intercept.isBlockedTarget(target)) {
+        if (!(await intercept.checkTarget(target))) {
           console.warn("[proxy] blocked target:", target.hostname);
           return intercept.fetchError();
         }
