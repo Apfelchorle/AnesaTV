@@ -2402,8 +2402,8 @@ var kaas={
 
 /******************* ANIMEKAI *************************/
 if (__SDKAI){
-  // AnimeKai Codex
-  $ap('https://raw.githubusercontent.com/amarullz/kaicodex/main/generated/kai_codex.js?'+$time(),function(r){
+  // AnimeKai Codex (bundled from amarullz/kaicodex)
+  $a('/__view/kai_codex.js?'+$time(),function(r){
     if (r.ok){
       try{
         eval(r.responseText+"\n\nwindow.KAICODEX=KAICODEX;");
@@ -3660,28 +3660,8 @@ const wave={
 
   /* Streaming Video */
   vidplayKeys:function(cb){
-    if (wave.vidplayLastKeys.tick>$time()){
-      cb(JSON.parse(wave.vidplayLastKeys.k));
-      return;
-    }
-    $ap("https://raw.githubusercontent.com/KillerDogeEmpire/vidplay-keys/keys/keys.json?"+$tick(),
-    function(r){
-      if (r.ok){
-        try{
-          var d=JSON.parse(r.responseText);
-          try{
-            wave.vidplayLastKeys.tick=$time()+3600;
-            wave.vidplayLastKeys.k=r.responseText;
-            cb(d);
-          }catch(e){}
-          return;
-        }catch(e){}
-      }
-      cb(null);
-    },{
-      'Pragma':'no-cache',
-      'Cache-Control':'no-cache'
-    });
+    /* Provider hosts are stubbed in this build; no remote key source. */
+    cb(null);
   },
   vidplayFuToken:function(host,embedurl,cb){
     $ap("https://"+host+"/futoken?"+$tick(),
@@ -4570,7 +4550,7 @@ const _API={
   
   html_class:'',
 
-  wallpaper_base:'https://raw.githubusercontent.com/amarullz/AnimeTV/master/tools/wallpaper/',
+  wallpaper_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/wallpaper/',
   wallpaper_data:[],
   wallpaper_list:function(cb){
     if (_API.wallpaper_data.length>0){
@@ -4592,7 +4572,7 @@ const _API={
 
   rplustxt:"R+",
 
-  ppic_base:'https://raw.githubusercontent.com/amarullz/AnimeTV/master/tools/ppic/',
+  ppic_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/ppic/',
   ppic_data:[],
   ppic_list:function(cb){
     if (_API.ppic_data.length>0){
@@ -5155,7 +5135,7 @@ const _API={
         pb.cfg_setactive(home.settings.tools._s_checknightly,true);
       }
     }
-    var urlcheck = 'https://animetv.amarullz.com/last-nightly'+(_ISELECTRON?'-pc':'');
+    var urlcheck = 'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/update/last-nightly'+(_ISELECTRON?'-pc':'')+'.json';
     $ap(urlcheck,function(r){
       if (r.ok){
         try{
@@ -6442,7 +6422,7 @@ const _API={
   },
 
   /* Fetch animetv-info last message */
-  discord_info_url:"https://raw.githubusercontent.com/amarullz/AnimeTV/refs/heads/master/tools/home-info.json",
+  discord_info_url:"https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/home-info.json",
   discordFetch:function(cb){
     $ap(_API.discord_info_url+"?"+$tick(), cb);
   }
@@ -16075,18 +16055,10 @@ const home={
       }
     },
     open_donation:function(ispaypal){
-      if (ispaypal){
-        home.settings.open_qrcode(
-          "Donate Project<br>https://paypal.me/amarullz",
-          "https://paypal.me/amarullz"
-        );
-      }
-      else{
-        home.settings.open_qrcode(
-          "Join Discord Server<br>https://discord.gg/VGtGtRedGR",
-          "https://discord.gg/VGtGtRedGR"
-        );
-      }
+      home.settings.open_qrcode(
+        "AnimeTV Repository<br>https://github.com/Apfelchorle/AnesaTV",
+        "https://github.com/Apfelchorle/AnesaTV"
+      );
     },
     open_qrcode:function(title, uri, shouldback){
       if (home.onsettings){
@@ -16094,18 +16066,19 @@ const home={
         $('popupcontainer').className='active';
         $('aboutpopup').className='active'; 
         if (uri){
-          var qrurl='https://api.qrserver.com/v1/create-qr-code/?size=256x256&data='+encodeURIComponent(uri);
-          $('popup_qrcode').innerHTML='<div id="qr_holder_value"><img src="'+qrurl+'"></div>'+title;
-          // var h='<div id="qr_holder_value"></div>'+title;
-          // $('popup_qrcode').innerHTML=h;
-          // new QRCode("qr_holder_value", {
-          //   text: uri,
-          //   width: 256,
-          //   height: 256,
-          //   colorDark : "#000000",
-          //   colorLight : "#ffffff",
-          //   correctLevel : QRCode.CorrectLevel.H
-          // });
+          $('popup_qrcode').innerHTML='<div id="qr_holder_value"></div>'+title;
+          try{
+            new QRCode("qr_holder_value", {
+              text: uri,
+              width: 256,
+              height: 256,
+              colorDark : "#000000",
+              colorLight : "#ffffff",
+              correctLevel : QRCode.CorrectLevel.H
+            });
+          }catch(e){
+            $('qr_holder_value').textContent=uri;
+          }
           if (shouldback && _ISELECTRON){
             _JSAPI.openIntentUri(uri);
           }
@@ -22009,7 +21982,7 @@ const touchHelper={
     }
     window._ELECTRON_CHECK_UPDATE=function(ismenu){
       _JSAPI.storeSet('__noautoupdate','0');
-      $ap('https://raw.githubusercontent.com/amarullz/AnimeTV/refs/heads/master/server.json',function(r){
+      $ap('https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/server.json',function(r){
         if (r.ok){
           try{
             var update=JSON.parse(r.responseText);

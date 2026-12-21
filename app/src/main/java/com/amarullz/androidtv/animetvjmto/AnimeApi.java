@@ -103,7 +103,7 @@ public class AnimeApi extends WebViewClient {
       try {
         /* Get Server Data from Github */
         Http http=new Http(
-                "https://raw.githubusercontent.com/amarullz/AnimeTV/master/server" +
+                "https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/server" +
                 ".json?"+System.currentTimeMillis()
         );
         http.execute();
