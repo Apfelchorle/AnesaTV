@@ -139,3 +139,52 @@ async fn sidecar_requires_token_and_streams_events() {
     let _ = child.wait().await;
     let _ = std::fs::remove_dir_all(config.parent().unwrap());
 }
+
+#[tokio::test]
+async fn sidecar_exits_when_watched_stdin_closes() {
+    let (config, data, downloads) = temp_dirs("watch-stdin");
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anesa-sidecar"))
+        .arg("--config-dir")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("--download-dir")
+        .arg(&downloads)
+        .arg("--port")
+        .arg("0")
+        .arg("--token")
+        .arg(TOKEN)
+        .arg("--watch-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sidecar starts");
+
+    let stdin = child.stdin.take().expect("stdin pipe");
+    let stdout = child.stdout.take().unwrap();
+    let mut lines = BufReader::new(stdout).lines();
+    let ready_line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+        .await
+        .expect("sidecar ready timeout")
+        .expect("read stdout")
+        .expect("ready line");
+    assert!(ready_line.starts_with("ANESA_READY "));
+
+    // With the parent pipe still open the sidecar stays up.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), child.wait())
+            .await
+            .is_err(),
+        "sidecar exited before parent pipe closed"
+    );
+
+    drop(stdin);
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("sidecar did not exit after parent pipe closed")
+        .expect("wait sidecar");
+    assert!(status.success(), "unexpected sidecar exit: {status:?}");
+    let _ = std::fs::remove_dir_all(config.parent().unwrap());
+}

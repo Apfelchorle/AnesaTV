@@ -44,6 +44,7 @@ dependencies = [
  "futures",
  "igd-next",
  "jni 0.21.1",
+ "libc",
  "librqbit",
  "log",
  "mainline",

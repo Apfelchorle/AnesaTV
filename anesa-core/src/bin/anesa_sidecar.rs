@@ -50,6 +50,7 @@ struct Args {
     port: u16,
     token: String,
     doh: Option<String>,
+    watch_stdin: bool,
 }
 
 fn print_help() {
@@ -63,6 +64,7 @@ OPTIONS:\n\
   --port <PORT>          Loopback port to bind (default 0 = ephemeral)\n\
   --token <TOKEN>        Bearer token (default: $ANESA_SIDECAR_TOKEN or random)\n\
   --doh <URL>            DNS-over-HTTPS endpoint\n\
+  --watch-stdin          Shut down when the parent's stdin pipe closes\n\
   --help                 Show this help\n\
   --version              Print version"
     );
@@ -77,6 +79,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         .ok()
         .filter(|value| !value.trim().is_empty());
     let mut doh: Option<String> = None;
+    let mut watch_stdin = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -88,6 +91,9 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--version" | "-V" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
+            }
+            "--watch-stdin" => {
+                watch_stdin = true;
             }
             "--config-dir" => {
                 let value = args.next().ok_or("--config-dir requires a value")?;
@@ -156,7 +162,40 @@ fn parse_args() -> Result<Option<Args>, String> {
         port,
         token,
         doh,
+        watch_stdin,
     }))
+}
+
+/* Electron spawns the sidecar with inherited Chromium descriptors (cache
+ * files, data packs, remote-debugging sockets). Close everything above stdio
+ * before the async runtime opens descriptors of its own. */
+#[cfg(unix)]
+fn close_inherited_fds() {
+    #[cfg(target_os = "linux")]
+    {
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                0 as libc::c_uint,
+            )
+        };
+        if result == 0 {
+            return;
+        }
+    }
+    let max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let max = if max > 0 {
+        max.min(1_048_576) as libc::c_int
+    } else {
+        1024
+    };
+    for fd in 3..max {
+        unsafe {
+            libc::close(fd);
+        }
+    }
 }
 
 fn random_token() -> String {
@@ -275,8 +314,7 @@ fn app(state: SidecarState) -> Router {
         .with_state(state)
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     let args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => return,
@@ -286,36 +324,43 @@ async fn main() {
         }
     };
 
-    let core = match Core::start(CoreConfig {
+    #[cfg(unix)]
+    close_inherited_fds();
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("anesa-sidecar: failed to start runtime: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = runtime.block_on(run(args)) {
+        eprintln!("anesa-sidecar: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(args: Args) -> Result<(), String> {
+    let core = Core::start(CoreConfig {
         config_dir: args.config_dir,
         data_dir: args.data_dir,
         download_dir: args.download_dir,
         doh: args.doh,
     })
     .await
-    {
-        Ok(core) => core,
-        Err(error) => {
-            eprintln!("anesa-sidecar: failed to start core: {error}");
-            std::process::exit(1);
-        }
-    };
+    .map_err(|error| format!("failed to start core: {error}"))?;
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, args.port));
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("anesa-sidecar: failed to bind {addr}: {error}");
-            std::process::exit(1);
-        }
-    };
-    let port = match listener.local_addr() {
-        Ok(local) => local.port(),
-        Err(error) => {
-            eprintln!("anesa-sidecar: failed to read bound port: {error}");
-            std::process::exit(1);
-        }
-    };
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|error| format!("failed to bind {addr}: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("failed to read bound port: {error}"))?
+        .port();
 
     let state = SidecarState {
         core,
@@ -329,13 +374,15 @@ async fn main() {
     );
     let _ = std::io::stdout().flush();
 
-    let server = axum::serve(listener, app(state)).with_graceful_shutdown(shutdown_signal());
+    let server = axum::serve(listener, app(state))
+        .with_graceful_shutdown(shutdown_signal(args.watch_stdin));
     if let Err(error) = server.await {
         eprintln!("anesa-sidecar: server stopped: {error}");
     }
+    Ok(())
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(watch_stdin: bool) {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -350,9 +397,34 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
 
+    let (parent_tx, parent_rx) = tokio::sync::oneshot::channel::<()>();
+    if watch_stdin {
+        // Detached OS thread (not a Tokio blocking task) so SIGTERM/Ctrl-C can
+        // exit promptly even while the parent pipe is still open.
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut stdin = std::io::stdin();
+            let mut buffer = [0u8; 64];
+            loop {
+                match stdin.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let _ = parent_tx.send(());
+        });
+    }
+    let parent_pipe = async move {
+        if !watch_stdin {
+            std::future::pending::<()>().await;
+        }
+        let _ = parent_rx.await;
+    };
+
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+        _ = parent_pipe => {},
     }
 }
 

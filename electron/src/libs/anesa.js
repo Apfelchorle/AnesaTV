@@ -54,6 +54,9 @@ const anesa = {
     if (!stat.isFile()) {
       throw new Error(name + " must point to a regular file");
     }
+    if (real.split(path.sep).some((segment) => /\.asar$/i.test(segment))) {
+      throw new Error(name + " cannot be inside an asar archive");
+    }
     if (process.platform !== "win32") {
       const uid = typeof process.getuid === "function" ? process.getuid() : null;
       if (uid !== null && stat.uid !== 0 && stat.uid !== uid) {
@@ -124,8 +127,8 @@ const anesa = {
       : [
           process.resourcesPath ? path.join(process.resourcesPath, exe) : null,
           path.join(exeDir, exe),
-          path.join(appPath, "electron", "bin", exe),
           path.join(unpacked, "electron", "bin", exe),
+          path.join(appPath, "electron", "bin", exe),
           path.join(appPath, "anesa-core", "target", "release", exe),
           path.join(appPath, "anesa-core", "target", "debug", exe),
           path.join(__dirname, "..", "..", "bin", exe),
@@ -219,13 +222,14 @@ const anesa = {
       "--data-dir", dataDir,
       "--download-dir", downloadDir,
       "--port", "0",
+      "--watch-stdin",
     ];
     console.log("[anesa] starting sidecar:", binary);
     let proc;
     try {
       proc = spawn(binary, args, {
         env: { ...process.env, ANESA_SIDECAR_TOKEN: token },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
     } catch (error) {
@@ -234,6 +238,10 @@ const anesa = {
       return false;
     }
     this.proc = proc;
+    if (proc.stdin) {
+      // Kept open for the sidecar's parent-lifetime watch; never written to.
+      proc.stdin.on("error", () => {});
+    }
 
     proc.stderr.on("data", (chunk) => {
       const text = chunk.toString().trim();

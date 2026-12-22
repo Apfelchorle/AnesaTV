@@ -163,7 +163,12 @@ Modules:
     request;
   - `POST /rpc` JSON envelope `{id, method, params}` → `{id, ok, value|error}`,
     `GET /events` SSE `CoreEvent` stream, `GET /health`;
-  - 1 MiB body limit; no CORS headers; graceful shutdown on SIGINT/SIGTERM.
+  - 1 MiB body limit; no CORS headers; graceful shutdown on SIGINT/SIGTERM;
+  - closes all inherited non-stdio file descriptors on Unix before starting the
+    async runtime (no Electron cache files, app.asar handles, or debugging sockets
+    leak into the sidecar);
+  - `--watch-stdin` exits gracefully when the parent Electron pipe closes, so an
+    abruptly killed app does not leave an orphaned sidecar listening.
 
 ## 3. Android integration
 
@@ -218,7 +223,8 @@ Files: `app/src/main/java/com/amarullz/androidtv/animetvjmto/`
   debounces play/pause, owns media session, saves/restores view state, and calls
   `AnesaBridge.shutdown` when finishing.
 - Manifest/resources: `allowBackup="false"`, non-exported foreground service,
-  permissions limited to network/foreground service/notifications; `network_security_config`
+  permissions limited to `INTERNET`, `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_DATA_SYNC` and `POST_NOTIFICATIONS`; `network_security_config`
   permits cleartext only for `127.0.0.1` and `localhost` (base cleartext false) on
   API 24+; manifest `usesCleartextTraffic="true"` remains for API 22–23 fallback
   where the network security config is not applied. App traffic is HTTPS to the
@@ -244,19 +250,23 @@ Files: `electron/src/`
   - main-frame navigation/redirect allows only exact
     `https://1.1.1.1/__view/main.html` with no query/hash/credentials;
   - `ipcMain.handle("anesa-call")` requires sender = main window webContents, frame
-    = mainFrame, frame URL = exact main shell URL, and method in the 23-method
-    allowlist; then forwards to sidecar RPC;
+    = mainFrame, frame URL = exact main shell URL, and method in the fixed
+    20-method allowlist; then forwards to sidecar RPC;
+  - BrowserWindow icon uses the bundled `electron/animetv.png` asset (not the
+    excluded `tools/` tree).
   - starts sidecar on `whenReady`, stops on `before-quit`, forwards `anesa-event`
     to the window.
 - `libs/anesa.js` — sidecar manager:
   - validates sidecar binary path strictly: absolute, canonical realpath, regular
     file, executable, owned by current user or root, not group/world-writable;
-    ancestor directories likewise owned by user/root, non-sticky shared-writable
-    directories rejected; supports `ANESA_SIDECAR_PATH` override with the same
-    validation; searches packaged/unpacked/dev locations;
+    rejects virtual paths inside `.asar` archives; ancestor directories likewise
+    owned by user/root, non-sticky shared-writable directories rejected; supports
+    `ANESA_SIDECAR_PATH` override with the same validation; searches packaged
+    (`app.asar.unpacked/electron/bin`), unpacked and dev locations;
   - creates config/data dirs with `0700` and chmods on Unix;
-  - spawns `anesa-sidecar --config-dir ... --data-dir ... --download-dir ... --port 0`
-    with random 32-byte token in `ANESA_SIDECAR_TOKEN`; requires
+  - spawns `anesa-sidecar --config-dir ... --data-dir ... --download-dir ... --port 0 --watch-stdin`
+    with random 32-byte token in `ANESA_SIDECAR_TOKEN` and a private stdin pipe
+    kept open for parent-lifetime detection; requires
     `ANESA_READY` line token/port match within 30 s and caps startup stdout buffer at
     1 MiB;
   - RPC request timeout 120 s, response id must match, `streamPort` is read only
@@ -422,8 +432,9 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
 
 Completed locally:
 
-- Rust: `cargo test --lib` (69 passed, 3 ignored), sidecar integration test (1
-  passed), `cargo check --all-targets`, `cargo check --features jni --lib`.
+- Rust: `cargo test --lib` (69 passed, 3 ignored), sidecar integration tests
+  (2 passed, including watched-stdin parent-death exit), `cargo check --all-targets`,
+  `cargo check --features jni --lib`.
 - Electron 45.8.2 smoke under Xvfb: UI boots at `https://1.1.1.1/__view/main.html`,
   sidecar starts/streams port, local fonts load, `_JSAPI` allowlist rejects unknown
   methods, permission permission checks are denied, `window.open` returns null,
@@ -431,8 +442,15 @@ Completed locally:
   loads and reports messages with origin `https://1.1.1.1`, config/data dirs `0700`.
 - Node packaging audit: `npm ci` succeeds, `npm audit` / `npm audit --omit=dev`
   report 0 vulnerabilities; plist/image-size compatibility and `electron-packager`
-  verified; Linux packaging run produces a working unpacked app (asar content
-  checked after the `--ignore=^/vendor` update).
+  verified; Linux `pack-linux` output was launched under Xvfb: the bundled release
+  sidecar resolved from `resources/app.asar.unpacked/electron/bin/anesa-sidecar`,
+  sidecar/stream listeners bound to ephemeral loopback ports (stream port `43557`
+  in the final run), UI/fonts/player booted, `/__torrentstream/` probes rejected bad
+  routes, config/data dirs were `0700`, the sidecar had only its own runtime
+  descriptors (no inherited app.asar/cache/CDP descriptors), and after `SIGKILL` of
+  the Electron main process the sidecar exited and all its listeners disappeared.
+  `app.asar` excluded `vendor/`, `tools/`, `server.json`, `anesa-core/` and
+  plist/image-size shims.
 - Android: Java classes compile with `javac -source 8 -target 8` against stub
   Android/media3 classes; resource/Manifest XMLs parse successfully. No full Android
   SDK/APK/device run is available in this environment.
@@ -458,6 +476,8 @@ Remaining verification:
 | Renderer XSS / provider content hijack | Provider stack deleted; only bundled assets served; strict CSP; local fonts; no remote frames/scripts/styles; navigation locked to exact main URL. |
 | Electron IPC abuse from compromised renderer | Main-frame + sender + exact URL validation, method allowlist, sandboxed renderer, preload main-frame only, permissions/downloads/popups/webviews denied. |
 | Sidecar hijack / binary replacement | Loopback bind + random bearer token + constant-time auth + strict binary ownership/executable checks + 0700 config/data dirs + 1 MiB limits. |
+| Orphaned sidecar / inherited Electron descriptors | Unix startup closes inherited non-stdio fds before runtime setup; `--watch-stdin` graceful exit on parent pipe EOF; verified no listeners remain after `SIGKILL` of the parent. |
+| Torrent peer ingress port | Only the BitTorrent peer listener uses the configured torrent port on `0.0.0.0` (IPv4); stream/API servers stay loopback-only, automatic UPnP is off, and only a user-triggered incoming probe temporarily maps ports/announces a test infohash. |
 | Local web pages probing loopback stream server | Per-session token in path + no wildcard CORS + loopback-only bind; Electron proxy only exposes active validated stream route; Android ExoPlayer only accepts pinned stream port/path. |
 | Android WebView file/asset traversal | Interceptor serves only `GET/HEAD /__view/*` with normalized segments and APK asset root; everything else 404s. |
 | Sideloaded partial UI / legacy assets | Old assets deleted in this change; package scripts ignore dev/build directories; asar verified in packaging test. |

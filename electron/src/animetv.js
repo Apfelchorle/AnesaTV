@@ -100,9 +100,7 @@ const main = {
       minWidth: 320,
       minHeight: 320,
       backgroundColor: "#000000",
-      icon: common.path(
-        "/tools/logo-design/animetv-logo/animetv-logo-square.png"
-      ),
+      icon: common.path("/electron/animetv.png"),
       webPreferences: {
         // The renderer only renders local app assets and talks to the Rust
         // core through the minimal contextBridge preload API.

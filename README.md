@@ -90,14 +90,18 @@ not be treated as an absolute guarantee.
 - **Sidecar hardening:** the desktop sidecar binds `127.0.0.1:0`, requires a random
   32-byte bearer token on every RPC/SSE request (constant-time comparison), limits
   bodies and SSE buffers to 1 MiB, validates binary path/ownership/executable
-  permissions before spawn, and keeps config/data directories at `0700`.
+  permissions before spawn, closes inherited non-stdio descriptors at startup on
+  Unix, exits when its parent Electron pipe closes, and keeps config/data
+  directories at `0700`.
 - **Torrent egress:** the librqbit session uses a loopback SOCKS5 CONNECT proxy that
   resolves through the core's DoH-aware public resolver, then connects only to
   globally routable IPs. DHT and local service discovery are disabled, UDP and other
   non-HTTP(S) trackers are stripped from magnets and `.torrent` files, a local P2P
   blocklist rejects non-public peer ranges, and remote `.torrent`/discovery fetches
-  revalidate every redirect hop. Explicit incoming-connection probes use temporary
-  NAT mappings and a DHT probe node by user action only.
+  revalidate every redirect hop. The configured torrent listen port accepts
+  BitTorrent peer connections (IPv4) with automatic UPnP forwarding off; explicit
+  incoming-connection probes use temporary NAT mappings and a DHT probe node by
+  user action only.
 - **Stream server:** bound to `127.0.0.1` on an ephemeral port, guarded by a random
   per-session token, serves only known torrent files/chunks by infohash and file id,
   supports HTTP Range, caps concurrent streams and sanitizes MIME/filename headers.
