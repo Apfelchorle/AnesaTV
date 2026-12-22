@@ -413,10 +413,12 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
     6 named exports plus a default export used by Electron packaging tools;
   - `vendor/image-size-compat` (aliased over `image-size-core: npm:image-size@2.4.0`)
     exposes the legacy callback API used by `appdmg`.
-- `package.json` `pack-*` scripts add `--ignore=^/vendor` (and already ignore
-  `anesa-core`, `tools`, Android sources, docs, etc.), unpack `electron/bin` for the
-  sidecar, and keep production runtime deps minimal (`fs-plus`, `yargs` for Windows
-  Squirrel scripts). `package-lock.json` pins the resolved override graph.
+- `package.json` `pack-*` scripts add `--ignore=^/vendor`, run electron-packager
+  with `--no-prune` plus a `/node_modules/` allowlist regex for the runtime closure
+  of `fs-plus` and `yargs` (32 packages; Windows Squirrel scripts), unpack
+  `electron/bin` for the sidecar, and exclude build-only optional installer
+  packages/dev tools plus `anesa-core`, `tools`, Android sources and docs.
+  `package-lock.json` pins the resolved override graph.
 - Workflows:
   - `nightly-build.yml`: push path filters cover `anesa-core/**`,
     `app/build.gradle`, Android manifest/java/res, view assets, `electron/**`,
@@ -444,12 +446,13 @@ Completed locally:
   report 0 vulnerabilities; plist/image-size compatibility and `electron-packager`
   verified; Linux `pack-linux` output was launched under Xvfb: the bundled release
   sidecar resolved from `resources/app.asar.unpacked/electron/bin/anesa-sidecar`,
-  sidecar/stream listeners bound to ephemeral loopback ports (stream port `43557`
-  in the final run), UI/fonts/player booted, `/__torrentstream/` probes rejected bad
-  routes, config/data dirs were `0700`, the sidecar had only its own runtime
-  descriptors (no inherited app.asar/cache/CDP descriptors), and after `SIGKILL` of
-  the Electron main process the sidecar exited and all its listeners disappeared.
-  `app.asar` excluded `vendor/`, `tools/`, `server.json`, `anesa-core/` and
+  sidecar/stream listeners bound to ephemeral loopback ports, UI/fonts/player
+  booted, `/__torrentstream/` probes rejected bad routes, config/data dirs were
+  `0700`, the sidecar had only its own runtime descriptors (no inherited
+  app.asar/cache/CDP descriptors), and after `SIGKILL` of the Electron main process
+  the sidecar exited (no remaining listeners). `app.asar` contained 828 entries and
+  only the 32-package runtime closure of `fs-plus`/`yargs`, excluding `vendor/`,
+  `tools/`, `server.json`, `anesa-core/`, build-only installer/dev modules and
   plist/image-size shims.
 - Android: Java classes compile with `javac -source 8 -target 8` against stub
   Android/media3 classes; resource/Manifest XMLs parse successfully. No full Android
@@ -481,7 +484,7 @@ Remaining verification:
 | Local web pages probing loopback stream server | Per-session token in path + no wildcard CORS + loopback-only bind; Electron proxy only exposes active validated stream route; Android ExoPlayer only accepts pinned stream port/path. |
 | Android WebView file/asset traversal | Interceptor serves only `GET/HEAD /__view/*` with normalized segments and APK asset root; everything else 404s. |
 | Sideloaded partial UI / legacy assets | Old assets deleted in this change; package scripts ignore dev/build directories; asar verified in packaging test. |
-| Toolchain/dependency supply chain | Electron upgraded to 45.8.2; lockfile-pinned `npm ci`; `npm audit` clean; local compatibility shims locked to exact npm packages; vendor excluded from packaged asar. |
+| Toolchain/dependency supply chain | Electron upgraded to 45.8.2; lockfile-pinned `npm ci`; `npm audit` clean; local compatibility shims locked to exact npm packages; vendor excluded from packaged asar and pack scripts allowlist only the runtime dependency closure. |
 | Android API 22–23 cleartext fallback | Only loopback stream validation exists in native player; WebView origin is local served HTTPS and cannot navigate externally; network_security_config restricts API 24+ to loopback. |
 
 ## 10. License
