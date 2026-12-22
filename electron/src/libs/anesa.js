@@ -14,6 +14,7 @@ const anesa = {
   app: null,
   proc: null,
   port: 0,
+  streamPort: 0,
   token: "",
   ready: false,
   stopping: false,
@@ -23,37 +24,123 @@ const anesa = {
   lastError: "Torrent engine is not running",
   lastStartAttempt: 0,
   lastStartMissingBinary: false,
+  candidateError: "",
   nextId: 1,
 
   binaryName() {
     return process.platform === "win32" ? "anesa-sidecar.exe" : "anesa-sidecar";
   },
 
+  /* Validate a sidecar binary path strictly: canonical file, executable,
+   * owned by this user or root, not group/world-writable, and its ancestor
+   * directories likewise owned by this user/root without non-sticky shared
+   * writability. */
+  validateSidecarBinary(raw, label) {
+    const name = label || "Sidecar binary";
+    if (typeof raw !== "string" || raw.indexOf("\0") !== -1) {
+      throw new Error(name + " is invalid");
+    }
+    if (!path.isAbsolute(raw)) {
+      throw new Error(name + " must be an absolute path");
+    }
+    let real;
+    let stat;
+    try {
+      real = fs.realpathSync(raw);
+      stat = fs.statSync(real);
+    } catch (error) {
+      throw new Error(name + " does not exist");
+    }
+    if (!stat.isFile()) {
+      throw new Error(name + " must point to a regular file");
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : null;
+      if (uid !== null && stat.uid !== 0 && stat.uid !== uid) {
+        throw new Error(name + " must be owned by the current user or root");
+      }
+      if ((stat.mode & 0o022) !== 0) {
+        throw new Error(name + " must not be group/world-writable");
+      }
+      try {
+        fs.accessSync(real, fs.constants.X_OK);
+      } catch (error) {
+        throw new Error(name + " is not executable");
+      }
+      let dir = path.dirname(real);
+      for (let depth = 0; depth < 128; depth++) {
+        let dst;
+        try {
+          dst = fs.statSync(dir);
+        } catch (error) {
+          throw new Error(name + " parent directory is not accessible");
+        }
+        if (!dst.isDirectory()) {
+          throw new Error(name + " parent is not a directory");
+        }
+        if (uid !== null && dst.uid !== 0 && dst.uid !== uid) {
+          throw new Error(
+            name + " parent directory must be owned by the current user or root"
+          );
+        }
+        const writableByOthers = (dst.mode & 0o022) !== 0;
+        const sticky = (dst.mode & 0o1000) !== 0;
+        if (writableByOthers && !sticky) {
+          throw new Error(name + " resides in a shared writable directory");
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+    return real;
+  },
+
+  /* Validate an explicit ANESA_SIDECAR_PATH override strictly. */
+  envSidecarPath() {
+    const raw = process.env.ANESA_SIDECAR_PATH;
+    if (raw === undefined || raw === "") return null;
+    return this.validateSidecarBinary(raw, "ANESA_SIDECAR_PATH");
+  },
+
   candidates(app) {
+    this.candidateError = "";
+    const envBinary = (() => {
+      try {
+        return this.envSidecarPath();
+      } catch (error) {
+        this.candidateError =
+          "Torrent engine unavailable: " + error.message;
+        return "";
+      }
+    })();
+    if (this.candidateError) return [];
     const exe = this.binaryName();
     const appPath = app.getAppPath();
     const unpacked = appPath.replace(/app\.asar([\\/]|$)/, "app.asar.unpacked$1");
     const exeDir = path.dirname(app.getPath("exe"));
-    const list = [
-      process.env.ANESA_SIDECAR_PATH,
-      process.resourcesPath ? path.join(process.resourcesPath, exe) : null,
-      path.join(exeDir, exe),
-      path.join(appPath, "electron", "bin", exe),
-      path.join(unpacked, "electron", "bin", exe),
-      path.join(appPath, "anesa-core", "target", "release", exe),
-      path.join(appPath, "anesa-core", "target", "debug", exe),
-      path.join(__dirname, "..", "..", "bin", exe),
-      path.join(__dirname, "..", "..", "..", "anesa-core", "target", "release", exe),
-      path.join(__dirname, "..", "..", "..", "anesa-core", "target", "debug", exe),
-    ];
-    return list.filter((p) => {
-      if (!p) return false;
+    const list = envBinary
+      ? [envBinary]
+      : [
+          process.resourcesPath ? path.join(process.resourcesPath, exe) : null,
+          path.join(exeDir, exe),
+          path.join(appPath, "electron", "bin", exe),
+          path.join(unpacked, "electron", "bin", exe),
+          path.join(appPath, "anesa-core", "target", "release", exe),
+          path.join(appPath, "anesa-core", "target", "debug", exe),
+          path.join(__dirname, "..", "..", "bin", exe),
+          path.join(__dirname, "..", "..", "..", "anesa-core", "target", "release", exe),
+          path.join(__dirname, "..", "..", "..", "anesa-core", "target", "debug", exe),
+        ];
+    const found = [];
+    for (const candidate of list) {
+      if (!candidate) continue;
       try {
-        return fs.statSync(p).isFile();
-      } catch (error) {
-        return false;
-      }
-    });
+        const real = this.validateSidecarBinary(candidate, "Sidecar binary");
+        if (found.indexOf(real) === -1) found.push(real);
+      } catch (error) {}
+    }
+    return found;
   },
 
   async start(app, onEvent) {
@@ -81,20 +168,39 @@ const anesa = {
     if (candidates.length === 0) {
       this.lastStartMissingBinary = true;
       this.lastError =
+        this.candidateError ||
         "Torrent engine unavailable: anesa-sidecar binary not found. " +
-        "Build it with `npm run build-sidecar` or set ANESA_SIDECAR_PATH.";
+          "Build it with `npm run build-sidecar` or set ANESA_SIDECAR_PATH.";
       console.warn("[anesa] " + this.lastError);
       return false;
     }
     this.lastStartMissingBinary = false;
-    const binary = candidates[0];
+    let binary;
+    try {
+      // Re-validate immediately before spawning to narrow races.
+      binary = this.validateSidecarBinary(candidates[0], "Sidecar binary");
+    } catch (error) {
+      this.lastError = "Torrent engine unavailable: " + error.message;
+      console.error("[anesa] " + this.lastError);
+      return false;
+    }
     const userData = app.getPath("userData");
     const configDir = path.join(userData, "anesa", "config");
     const dataDir = path.join(userData, "anesa", "data");
     const downloadDir = path.join(app.getPath("downloads"), "AnimeTV");
     try {
-      fs.mkdirSync(configDir, { recursive: true });
-      fs.mkdirSync(dataDir, { recursive: true });
+      const ensureDir = (dir, mode) => {
+        fs.mkdirSync(dir, { recursive: true, mode });
+        if (process.platform !== "win32") {
+          const stat = fs.lstatSync(dir);
+          if (!stat.isDirectory()) {
+            throw new Error("data path is not a regular directory");
+          }
+          fs.chmodSync(dir, mode);
+        }
+      };
+      ensureDir(configDir, 0o700);
+      ensureDir(dataDir, 0o700);
       fs.mkdirSync(downloadDir, { recursive: true });
     } catch (error) {
       this.lastError = "Torrent engine unavailable: cannot create data directories: " + error.message;
@@ -105,6 +211,7 @@ const anesa = {
     const token = crypto.randomBytes(32).toString("hex");
     this.token = token;
     this.port = 0;
+    this.streamPort = 0;
     this.ready = false;
 
     const args = [
@@ -141,6 +248,7 @@ const anesa = {
         this.proc = null;
         this.ready = false;
         this.port = 0;
+        this.streamPort = 0;
       }
       if (!this.stopping) {
         this.lastError = `Torrent engine stopped (code ${code}, signal ${signal || "none"})`;
@@ -169,6 +277,13 @@ const anesa = {
 
       proc.stdout.on("data", (chunk) => {
         buffer += chunk.toString();
+        if (buffer.length > 1024 * 1024) {
+          this.lastError = "Torrent engine unavailable: sidecar startup output too large";
+          console.error("[anesa] " + this.lastError);
+          try { proc.kill(); } catch (e) {}
+          finish(false);
+          return;
+        }
         let index;
         while ((index = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, index).trim();
@@ -179,10 +294,19 @@ const anesa = {
             continue;
           }
           try {
+            if (this.stopping || this.proc !== proc) {
+              finish(false);
+              return;
+            }
             const ready = JSON.parse(line.substring("ANESA_READY ".length));
-            this.port = Number(ready.port) || 0;
-            if (ready.token) this.token = String(ready.token);
-            if (!this.port) throw new Error("missing port");
+            const port = Number(ready.port);
+            if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+              throw new Error("invalid port");
+            }
+            if (typeof ready.token !== "string" || ready.token !== token) {
+              throw new Error("token mismatch");
+            }
+            this.port = port;
             this.ready = true;
             this.lastError = "";
             console.log("[anesa] sidecar ready on 127.0.0.1:" + this.port);
@@ -233,6 +357,9 @@ const anesa = {
         backoff = 500;
         for await (const chunk of response.body) {
           buffer += decoder.decode(chunk, { stream: true });
+          if (buffer.length > 1024 * 1024) {
+            throw new Error("event stream payload too large");
+          }
           let split;
           while ((split = buffer.indexOf("\n\n")) >= 0) {
             const block = buffer.slice(0, split);
@@ -282,6 +409,7 @@ const anesa = {
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 120000);
+    const requestId = this.nextId++;
     try {
       const response = await fetch(`http://127.0.0.1:${this.port}/rpc`, {
         method: "POST",
@@ -290,7 +418,7 @@ const anesa = {
           "Authorization": `Bearer ${this.token}`,
         },
         body: JSON.stringify({
-          id: this.nextId++,
+          id: requestId,
           method,
           params: params && typeof params === "object" ? params : {},
         }),
@@ -300,8 +428,20 @@ const anesa = {
         throw new Error(`Torrent engine HTTP ${response.status}`);
       }
       const data = await response.json();
-      if (!data || data.ok !== true) {
-        throw new Error((data && data.error) || "Torrent engine request failed");
+      if (!data || data.id !== requestId) {
+        throw new Error("Torrent engine response mismatch");
+      }
+      if (data.ok !== true) {
+        throw new Error(data.error || "Torrent engine request failed");
+      }
+      if (data.value && typeof data.value === "object") {
+        if (Object.prototype.hasOwnProperty.call(data.value, "streamPort")) {
+          const streamPort = Number(data.value.streamPort);
+          this.streamPort =
+            Number.isInteger(streamPort) && streamPort > 0 && streamPort <= 65535
+              ? streamPort
+              : 0;
+        }
       }
       return data.value;
     } catch (error) {
@@ -317,6 +457,9 @@ const anesa = {
   stop() {
     this.stopping = true;
     this.ready = false;
+    this.port = 0;
+    this.streamPort = 0;
+    this.token = "";
     if (this.sseAbort) {
       try { this.sseAbort.abort(); } catch (e) {}
       this.sseAbort = null;

@@ -207,54 +207,97 @@ pub fn validate_remote_fetch_url(raw: &str) -> Result<Url, String> {
     }
 
     if let Some(host) = url.host() {
-        match host {
-            Host::Ipv4(ip) => {
-                if ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-                {
-                    return Err("Private/loopback addresses are not allowed".into());
-                }
-            }
-            Host::Ipv6(ip) => {
-                if ipv6_is_blocked(ip) {
-                    return Err("Private/loopback addresses are not allowed".into());
-                }
-            }
-            Host::Domain(_) => {}
+        let allowed = match host {
+            Host::Ipv4(ip) => is_public_ip(std::net::IpAddr::V4(ip)),
+            Host::Ipv6(ip) => is_public_ip(std::net::IpAddr::V6(ip)),
+            Host::Domain(_) => true,
+        };
+        if !allowed {
+            return Err("Private/loopback addresses are not allowed".into());
         }
     }
 
     Ok(url)
 }
 
-/// Reject IPv6 forms that can reach private/loopback IPv4 space or local networks:
-/// loopback/unspecified, ULA, link-local, multicast, IPv4-mapped, 6to4, Teredo and NAT64.
-pub(crate) fn ipv6_is_blocked(ip: std::net::Ipv6Addr) -> bool {
-    if ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_unique_local()
-        || ip.is_unicast_link_local()
-        || ip.is_multicast()
-    {
-        return true;
+/// Returns true only for globally routable unicast addresses.
+///
+/// This is the shared SSRF boundary for every Rust-side network client, the
+/// librqbit SOCKS5 egress filter and the torrent P2P blocklist. Keeping one
+/// conservative predicate avoids drift where one path allows a special-use
+/// prefix another path blocks.
+pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ipv4) => is_public_ipv4(ipv4),
+        std::net::IpAddr::V6(ipv6) => is_public_ipv6(ipv6),
     }
+}
+
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(o[0] == 0 // 0.0.0.0/8 "this network"
+        || o[0] == 10 // 10.0.0.0/8 private
+        || o[0] == 127 // 127.0.0.0/8 loopback
+        || (o[0] == 100 && (64..=127).contains(&o[1])) // 100.64.0.0/10 CGNAT
+        || (o[0] == 169 && o[1] == 254) // 169.254.0.0/16 link-local
+        || (o[0] == 172 && (16..=31).contains(&o[1])) // 172.16.0.0/12 private
+        || (o[0] == 192 && o[1] == 168) // 192.168.0.0/16 private
+        || (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2)) // 192.0.0.0/24, 192.0.2.0/24
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99) // 192.88.99.0/24 6to4 relay
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // 198.18.0.0/15 benchmarking
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100) // 198.51.100.0/24 documentation
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113) // 203.0.113.0/24 documentation
+        || o[0] >= 224) // multicast (224/4) and reserved/broadcast (240/4)
+}
+
+/// Reject IPv6 forms that can reach private/loopback IPv4 space, local
+/// networks or special-use space. Only global unicast (2000::/3) is accepted,
+/// minus Teredo, ORCHID, 6to4 and documentation prefixes.
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
-        if v4.is_loopback()
-            || v4.is_private()
-            || v4.is_link_local()
-            || v4.is_unspecified()
-            || v4.is_broadcast()
-        {
-            return true;
-        }
+        return is_public_ipv4(v4);
     }
     let seg = ip.segments();
-    // 6to4 (2002::/16), Teredo (2001::/32), NAT64 (64:ff9b::/96) embed IPv4.
-    if seg[0] == 0x2002 || (seg[0] == 0x2001 && seg[1] == 0) || (seg[0] == 0x0064 && seg[1] == 0xff9b)
-    {
-        return true;
+    if (seg[0] & 0xe000) != 0x2000 {
+        return false;
     }
-    false
+    if seg[0] == 0x2002 // 6to4
+        // IETF Protocol Assignments (Teredo, benchmarking, AMT, AS112,
+        // ORCHID/ORCHIDv2, DRIP, PCP/TURN anycast, ...).
+        || (seg[0] == 0x2001 && seg[1] <= 0x01ff)
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+        || (seg[0] == 0x3fff && (seg[1] & 0xf000) == 0) // documentation
+    {
+        return false;
+    }
+    true
 }
+
+/// Entry for the librqbit P2P blocklist file, covering exactly the
+/// non-public ranges rejected by [`is_public_ip`].
+pub(crate) const P2P_BLOCKLIST_RANGES: &[(&str, &str)] = &[
+    ("0.0.0.0", "0.255.255.255"),
+    ("10.0.0.0", "10.255.255.255"),
+    ("100.64.0.0", "100.127.255.255"),
+    ("127.0.0.0", "127.255.255.255"),
+    ("169.254.0.0", "169.254.255.255"),
+    ("172.16.0.0", "172.31.255.255"),
+    ("192.0.0.0", "192.0.0.255"),
+    ("192.0.2.0", "192.0.2.255"),
+    ("192.88.99.0", "192.88.99.255"),
+    ("192.168.0.0", "192.168.255.255"),
+    ("198.18.0.0", "198.19.255.255"),
+    ("198.51.100.0", "198.51.100.255"),
+    ("203.0.113.0", "203.0.113.255"),
+    ("224.0.0.0", "255.255.255.255"),
+    // Everything outside global unicast 2000::/3 is non-public.
+    ("::", "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("2001::", "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("2002::", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("3fff::", "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("4000::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+];
 
 #[cfg(test)]
 mod tests {

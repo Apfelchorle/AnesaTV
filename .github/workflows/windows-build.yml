@@ -9,16 +9,28 @@ on:
     paths:
       - 'anesa-core/**'
       - 'electron/**'
+      - 'app/build.gradle'
+      - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/main/java/**'
+      - 'app/src/main/res/**'
       - 'app/src/main/assets/view/**'
       - 'package.json'
+      - 'package-lock.json'
+      - 'vendor/**'
       - '.github/workflows/windows-build.yml'
   pull_request:
     branches: [ main, master ]
     paths:
       - 'anesa-core/**'
       - 'electron/**'
+      - 'app/build.gradle'
+      - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/main/java/**'
+      - 'app/src/main/res/**'
       - 'app/src/main/assets/view/**'
       - 'package.json'
+      - 'package-lock.json'
+      - 'vendor/**'
       - '.github/workflows/windows-build.yml'
   workflow_dispatch:
     inputs:

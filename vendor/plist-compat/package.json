@@ -1,0 +1,14 @@
+{
+  "name": "plist",
+  "version": "6.0.1",
+  "description": "Compatibility wrapper exposing the plist 6 API with a default export for CommonJS-interop ESM consumers.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "dependencies": {
+    "plist-core": "npm:plist@6.0.1"
+  }
+}

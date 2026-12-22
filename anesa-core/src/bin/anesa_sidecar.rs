@@ -170,12 +170,12 @@ fn random_token() -> String {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    let mut diff = a.len() ^ b.len();
+    let max = a.len().max(b.len());
+    for index in 0..max {
+        let x = a.get(index).copied().unwrap_or(0);
+        let y = b.get(index).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
     }
     diff == 0
 }
@@ -359,3 +359,18 @@ async fn shutdown_signal() {
 // Keep unused import warning away on non-test builds.
 #[allow(dead_code)]
 fn _assert_stream_ext(_: &dyn Fn() -> Box<dyn Stream<Item = ()> + Unpin>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::constant_time_eq;
+
+    #[test]
+    fn constant_time_eq_checks_content_and_length() {
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-token\0"));
+        assert!(!constant_time_eq(b"", b"\0"));
+        assert!(!constant_time_eq(b"short", b"much-longer"));
+        assert!(constant_time_eq(b"", b""));
+    }
+}

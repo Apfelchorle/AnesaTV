@@ -17,6 +17,7 @@ pub mod ebml;
 pub mod library;
 pub mod media;
 pub mod rqbit;
+pub mod sanitize;
 pub mod scrape;
 pub mod source;
 pub mod stream_server;
@@ -53,6 +54,10 @@ fn default_remote_access() -> String {
 /// Torrent client settings. Field names/semantics match the Electron app:
 /// `torrent_dht == true` means **disable** DHT, `torrent_pex == true` means
 /// **disable** PeX (that is how the UI labels them).
+///
+/// Note: DHT is now unconditionally disabled in the torrent session for
+/// egress-filtering guarantees, so `torrent_dht`/`dht_port` are retained only
+/// for settings/API compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClientSettings {

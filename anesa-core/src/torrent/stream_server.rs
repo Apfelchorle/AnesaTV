@@ -13,25 +13,32 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use bytes::Bytes;
+use futures::Stream;
 use serde::Deserialize;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::ReaderStream;
-use tower_http::cors::{Any, CorsLayer};
 
 use super::rqbit::RqbitBackend;
 use super::subtitles::TapChunk;
 use percent_encoding::percent_decode_str;
 
+/// Bound concurrent stream/attachment responses so a misbehaving local
+/// caller cannot exhaust file descriptors or attachment memory.
+const MAX_CONCURRENT_STREAMS: usize = 16;
+
 #[derive(Clone)]
 struct StreamState {
     backend: Arc<RqbitBackend>,
     token: String,
+    stream_slots: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -52,12 +59,14 @@ struct AttachmentParams {
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    let mut diff = (a.len() ^ b.len()) as u64;
+    let max = a.len().max(b.len());
+    for i in 0..max {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= (x ^ y) as u64;
     }
     diff == 0
 }
@@ -77,23 +86,24 @@ fn parse_range(raw: Option<&HeaderValue>, len: u64) -> Result<Option<(u64, u64)>
     let Some((start, end)) = spec.split_once('-') else {
         return Err(());
     };
-    let start: u64 = if start.is_empty() {
-        // Suffix range: bytes=-N
+    let (start, end) = if start.is_empty() {
+        // Suffix range: bytes=-N (always ends at EOF).
         let suffix: u64 = end.parse().map_err(|_| ())?;
         if suffix == 0 {
             return Err(());
         }
-        len.saturating_sub(suffix)
+        (len.saturating_sub(suffix), len)
     } else {
-        start.parse().map_err(|_| ())?
-    };
-    let end: u64 = if end.is_empty() {
-        len
-    } else {
-        end.parse::<u64>()
-            .map_err(|_| ())?
-            .saturating_add(1)
-            .min(len)
+        let start: u64 = start.parse().map_err(|_| ())?;
+        let end: u64 = if end.is_empty() {
+            len
+        } else {
+            end.parse::<u64>()
+                .map_err(|_| ())?
+                .saturating_add(1)
+                .min(len)
+        };
+        (start, end)
     };
     if start >= len || end <= start {
         return Err(());
@@ -109,6 +119,10 @@ async fn stream_handler(
     if !constant_time_eq(&params.token, &state.token) {
         return error(StatusCode::FORBIDDEN, "Invalid stream token");
     }
+    let permit = match state.stream_slots.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "Too many active streams"),
+    };
 
     let filename = percent_decode_str(&params.filename)
         .decode_utf8_lossy()
@@ -172,6 +186,7 @@ async fn stream_handler(
                 params.hash.clone(),
                 params.file_id,
                 start,
+                permit,
             );
             state
                 .backend
@@ -202,6 +217,7 @@ async fn stream_handler(
                 params.hash.clone(),
                 params.file_id,
                 0,
+                permit,
             );
             state
                 .backend
@@ -230,6 +246,10 @@ async fn attachment_handler(
     if !constant_time_eq(&params.token, &state.token) {
         return error(StatusCode::FORBIDDEN, "Invalid attachment token");
     }
+    let permit = match state.stream_slots.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "Too many active streams"),
+    };
 
     let Some(att) = state
         .backend
@@ -283,7 +303,35 @@ async fn attachment_handler(
         HeaderValue::from_str(&att.data.len().to_string()).unwrap(),
     );
 
-    (StatusCode::OK, response_headers, Body::from(att.data)).into_response()
+    let body = Body::from_stream(PermitBytesStream {
+        data: Bytes::from(att.data),
+        offset: 0,
+        permit: Some(permit),
+    });
+    (StatusCode::OK, response_headers, body).into_response()
+}
+
+/// Yield a buffered attachment while keeping its concurrency permit until the
+/// response body is fully sent or dropped.
+struct PermitBytesStream {
+    data: Bytes,
+    offset: usize,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Stream for PermitBytesStream {
+    type Item = Result<Bytes, std::convert::Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.offset >= self.data.len() {
+            self.permit.take();
+            return Poll::Ready(None);
+        }
+        let end = (self.offset + 64 * 1024).min(self.data.len());
+        let chunk = self.data.slice(self.offset..end);
+        self.offset = end;
+        Poll::Ready(Some(Ok(chunk)))
+    }
 }
 
 /// Reader wrapper that mirrors every byte the player reads into the subtitle tap.
@@ -293,6 +341,7 @@ struct TapReader {
     hash: String,
     file_id: usize,
     offset: u64,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl TapReader {
@@ -302,6 +351,7 @@ impl TapReader {
         hash: String,
         file_id: usize,
         offset: u64,
+        permit: OwnedSemaphorePermit,
     ) -> Self {
         Self {
             inner,
@@ -309,6 +359,7 @@ impl TapReader {
             hash,
             file_id,
             offset,
+            _permit: permit,
         }
     }
 }
@@ -343,18 +394,14 @@ impl AsyncRead for TapReader {
     }
 }
 pub fn router(backend: Arc<RqbitBackend>, token: String) -> Router {
-    let state = StreamState { backend, token };
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::HEAD, Method::OPTIONS])
-        .allow_headers(Any)
-        .expose_headers([
-            header::CONTENT_LENGTH,
-            header::CONTENT_RANGE,
-            header::ACCEPT_RANGES,
-            header::CONTENT_TYPE,
-        ]);
-
+    let state = StreamState {
+        backend,
+        token,
+        stream_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_STREAMS)),
+    };
+    // The loopback server is consumed by Electron's main-process proxy and by
+    // Android's native ExoPlayer; neither needs CORS. Deliberately expose no
+    // cross-origin read access and only GET/HEAD (axum's get also serves HEAD).
     Router::new()
         .route(
             "/stream/{token}/{hash}/{file_id}/{filename}",
@@ -364,6 +411,33 @@ pub fn router(backend: Arc<RqbitBackend>, token: String) -> Router {
             "/attachment/{token}/{hash}/{file_id}/{att_id}/{filename}",
             get(attachment_handler),
         )
-        .layer(cors)
         .with_state(state)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{constant_time_eq, parse_range};
+
+    #[test]
+    fn token_compare_checks_content_and_length() {
+        assert!(constant_time_eq("abcdef", "abcdef"));
+        assert!(!constant_time_eq("abcdef", "abcdeg"));
+        assert!(!constant_time_eq("abcdef", "abcde"));
+        assert!(!constant_time_eq("", "a"));
+        assert!(constant_time_eq("", ""));
+    }
+
+    #[test]
+    fn range_parser_bounds_requests() {
+        assert_eq!(parse_range(None, 100), Ok(None));
+        let raw = axum::http::HeaderValue::from_static("bytes=10-19");
+        assert_eq!(parse_range(Some(&raw), 100), Ok(Some((10, 20))));
+        let open = axum::http::HeaderValue::from_static("bytes=90-");
+        assert_eq!(parse_range(Some(&open), 100), Ok(Some((90, 100))));
+        let suffix = axum::http::HeaderValue::from_static("bytes=-15");
+        assert_eq!(parse_range(Some(&suffix), 100), Ok(Some((85, 100))));
+        let bad = axum::http::HeaderValue::from_static("bytes=200-");
+        assert_eq!(parse_range(Some(&bad), 100), Err(()));
+    }
 }

@@ -1,60 +1,185 @@
 # AnimeTV
 
-AnimeTV is cross-platform anime streaming application. It supports AndroidTV, GoogleTV, FireTV, Android Smartphone, Windows (x64 & arm64), Linux (portable, deb, rpm) and MacOS (no binary).
+AnimeTV is a torrent-first anime streaming app for Android TV, Google TV, Fire TV,
+Android phones and desktops (Windows, Linux, macOS). The renderer is a small bundled
+local UI and the torrent engine is the shared Rust `anesa-core` backend (derived from
+[Anesa](https://github.com/Apfelchorle/anesa)), running in-process through JNI on
+Android and as a loopback sidecar on Electron.
 
-It's optimized for TV interface and great support of TV remote control for navigation, Completely no Ads, Full of features, no data collections, no analytics, and no hidden malicious code inside (every release binary is automated by github actions). It's **completely free to use** and open source (*so consider to [donate or sponsor](#donation--more-information) the developer if you find it useful for you*).
+The legacy provider-scraping stack — provider catalog UI, injected provider pages,
+remote script loaders and provider/updater metadata — has been removed. This build
+serves only bundled UI assets from inside the app package and talks to the local
+torrent backend; there is no provider website scraping in the app.
 
-You can select any source that suit your needs, easy to install, contains alot of deal-breaker functions like skip-intro, skip-filter, playback speed, watchlist, history or even AniList and MAL integration.
+## Features
 
-> Source data is from various *anime streaming website*. Developer doesn't have any affiliation with it. Please read [DISCLAIMER](#DISCLAIMER)
+- Search public torrent indexes from the UI: Nyaa RSS and AnimeTosho.
+- Add magnet links, `.torrent` URLs or bare infohashes; browse files and stream
+  videos directly over a local HTTP Range endpoint while downloading.
+- Active downloads, local library, cached torrent list, rescan, background removal
+  and delete operations.
+- Media metadata extraction (tracks, chapters, attachments) and embedded subtitle
+  extraction with sanitized ASS/SSA rendering.
+- Dedicated player overlay: native ExoPlayer on Android, bundled video.js iframe on
+  Electron.
+- Settings for download directory, speed limit, connection limits, ports, persisted
+  torrents, streamed downloads, PeX compatibility flag, DoH resolver URL and an
+  explicit incoming-connection reachability probe.
+- Remote/TV-key, keyboard, mouse and touch navigation.
+- No ads, analytics, telemetry or account collection.
 
-# Donation & More Information
-- 💖 **Sponsor Project :** [https://github.com/sponsors/amarullz](https://github.com/sponsors/amarullz)
-- 💝 **Donate Project :** [Paypal: https://paypal.me/amarullz](https://paypal.me/amarullz)
-- ❓ **Join Discussion on Discord :**  [https://discord.gg/VGtGtRedGR](https://discord.gg/VGtGtRedGR)
+## Architecture
 
-# DISCLAIMER
-* AnimeTV only scrapes links from various websites and makes it easier for users to find anime.
-* AnimeTV or any of its developer doesn't host any of the contents found inside the app. All images and anime information found in the app are taken from various public APIs.
-* All anime found in AnimeTV are taken from various 3rd party anime hosting websites.
-* AnimeTV or it's owners aren't liable for any misuse of any of the contents found inside or outside of the app and cannot be held accountable for the distribution of any of the contents found inside the app.
-* By using AnimeTV, you comply to the fact that the developer of the app is not responsible for any of the contents found in the app; nonetheless they may or may not be from their legitimate sources.
-* If the internet infringement issues are involved, please contact the source website. The developer does not assume any legal responsibility.
+```
+                  ┌────────────────────────────────────────────┐
+                  │              anesa-core (Rust)             │
+                  │ torrent engine · stream server · discovery │
+                  │ DoH/net · egress filter · settings/events │
+                  └───────────┬────────────────────┬───────────┘
+                              │                    │
+                  JNI (cdylib)│                    │ sidecar (JSON-RPC + SSE)
+                              │                    │
+                  ┌───────────▼─────────┐  ┌───────▼────────────────┐
+                  │ Android native shell│  │ Electron main shell    │
+                  │ WebView + ExoPlayer │  │ BrowserWindow + preload│
+                  └───────────┬─────────┘  └───────┬────────────────┘
+                              │                    │
+                  ┌───────────▼────────────────────▼────────────────┐
+                  │      Bundled local UI (/__view/main.html)       │
+                  │      torrent search / active / library /        │
+                  │      settings / dedicated player overlay        │
+                  └─────────────────────────────────────────────────┘
+```
 
-# Download URL and Code
-- **STABLE APK**
-  - AFTV Downloader code: **`601972`**
-  - Github Release: **[https://github.com/amarullz/AnimeTV/releases](https://github.com/amarullz/AnimeTV/releases)**
-- **NIGHTLY APK**
-  - AFTV Downloader code: **`196130`**
-  - Github Actions: **[https://github.com/amarullz/AnimeTV/actions](https://github.com/amarullz/AnimeTV/actions)**
-  - Nightly.link: **[https://nightly.link/amarullz/AnimeTV/workflows/nightly-build/master?preview](https://nightly.link/amarullz/AnimeTV/workflows/nightly-build/master?preview)**
+- `anesa-core/` — Rust library and `anesa-sidecar` binary. Built with `librqbit`,
+  `tokio`, `axum`, `reqwest` (rustls) and DoH-aware DNS resolution.
+- `app/` — Android shell (minSdk 22, targetSdk 34): locked-down WebView for the
+  bundled UI, JNI bridge to `libanesa_core.so`, foreground service, native ExoPlayer.
+- `electron/` — Electron main process, protocol interceptor, minimal preload, sidecar
+  manager and packaging configuration.
+- `vendor/` — dev-only compatibility shims used by the packaging toolchain for
+  `plist` and `image-size`; excluded from packaged builds.
+- `documentation/` — architecture and backend implementation notes.
+- `tools/` — design and historical image assets only.
 
-https://private-user-images.githubusercontent.com/1386831/423260195-dac0445a-086c-4f10-8443-15cc3da48e4b.mp4
+## Security posture
 
+This is the current defense-in-depth implementation; as with any client, it should
+not be treated as an absolute guarantee.
 
+- **Local-only UI:** Android and Electron serve bundled assets at a locked virtual
+  origin (`https://1.1.1.1/__view/`), reject all other requests, restrict navigation
+  to `/__view/main.html` without query or fragment, and enforce strict CSPs with
+  local fonts. Remote scripts, remote styles, remote frames and provider pages are
+  not loaded.
+- **Android lockdown:** WebView file/content access, DOM storage, database,
+  geolocation, popup windows and mixed content are disabled; form data is not saved.
+  Assets are read from the APK only. ExoPlayer receives only `http://127.0.0.1` video
+  URLs matching the active backend stream port and stream path shape, through a
+  data source that refuses redirects and filters headers. Loopback cleartext is
+  permitted in `network_security_config.xml` on API 24+ (manifest fallback for API
+  22–23).
+- **Electron lockdown:** sandboxed renderer with context isolation, no Node
+  integration in the page, minimal main-frame-only preload (`isElectron`,
+  `anesaCall`, `anesaOnEvent`), IPC sender/frame/exact-URL validation and an RPC
+  method allowlist. Permission and device-permission requests are denied, downloads
+  blocked, popups and webview attachment denied, and spellcheck disabled. The HTTPS
+  interception handler serves only `/__view/*` and a same-origin `/__torrentstream/`
+  proxy for validated loopback stream URLs, stripping cookies and other sensitive
+  response headers and never following upstream redirects.
+- **Sidecar hardening:** the desktop sidecar binds `127.0.0.1:0`, requires a random
+  32-byte bearer token on every RPC/SSE request (constant-time comparison), limits
+  bodies and SSE buffers to 1 MiB, validates binary path/ownership/executable
+  permissions before spawn, and keeps config/data directories at `0700`.
+- **Torrent egress:** the librqbit session uses a loopback SOCKS5 CONNECT proxy that
+  resolves through the core's DoH-aware public resolver, then connects only to
+  globally routable IPs. DHT and local service discovery are disabled, UDP and other
+  non-HTTP(S) trackers are stripped from magnets and `.torrent` files, a local P2P
+  blocklist rejects non-public peer ranges, and remote `.torrent`/discovery fetches
+  revalidate every redirect hop. Explicit incoming-connection probes use temporary
+  NAT mappings and a DHT probe node by user action only.
+- **Stream server:** bound to `127.0.0.1` on an ephemeral port, guarded by a random
+  per-session token, serves only known torrent files/chunks by infohash and file id,
+  supports HTTP Range, caps concurrent streams and sanitizes MIME/filename headers.
+  It has no wildcard CORS layer.
 
-# Screenshot
-![Homescreen](https://github.com/amarullz/AnimeTV/assets/1386831/d05c7e5d-8abc-4fed-9183-0c58aa815c44)
-![Settings](https://github.com/amarullz/AnimeTV/assets/1386831/68686765-a7eb-4fe8-bc69-f69996053a5d)
-![Anime Popup](https://github.com/amarullz/AnimeTV/assets/1386831/c8854596-1984-4c54-993d-d358d9943e7d)
-![MyList](https://github.com/amarullz/AnimeTV/assets/1386831/9d8a9e51-c3a0-43c0-a487-c9fb36949c43)
-![Customize & Ordering](https://github.com/amarullz/AnimeTV/assets/1386831/b1c86f23-5ca3-4008-95f6-c3107e062f07)
-![TV friendly search](https://github.com/amarullz/AnimeTV/assets/1386831/59e722d8-f695-4245-8783-1d1675906c98)
-![Playback](https://github.com/amarullz/AnimeTV/assets/1386831/ff1c0363-746d-4216-831b-cf60f4dce243)
+## Building
 
+### Desktop (Electron)
 
-# License
-**Copyright 2023 Ahmad Amarullah**
+Requirements: Node.js 22+, npm and a Rust stable toolchain.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+```bash
+npm ci
+npm run build-sidecar      # builds anesa-core release sidecar into electron/bin/
+npm start                  # run the app from source
+```
 
-http://www.apache.org/licenses/LICENSE-2.0
+Platform packages (Linux example; see `package.json` for Windows/macOS):
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+```bash
+npm run pack-linux         # unpacked Linux x64 app
+npm run build-linux        # deb + rpm installers
+```
+
+The `pack-*` scripts do not build the sidecar themselves; run
+`npm run build-sidecar` first. They exclude Rust/build tooling directories plus
+`vendor/` from the packaged app.
+
+### Android
+
+Requirements: JDK 17, Android SDK 34, Android NDK `27.2.12479018`, Rust stable with
+`cargo-ndk` and Android targets. Gradle invokes `cargo ndk` to build
+`libanesa_core.so` for the configured ABIs (debug: `arm64-v8a,armeabi-v7a,x86_64`;
+release default: `arm64-v8a`, override with `-PanesaAbis=...`).
+
+```bash
+./gradlew assembleDebug
+```
+
+Release builds require a real keystore through `RELEASE_STORE_FILE`,
+`RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`. Release
+builds never fall back to the debug key.
+
+### Verification
+
+```bash
+cd anesa-core
+cargo test --lib
+cargo test --features sidecar
+cargo check --features jni --lib
+```
+
+CI workflows run the Rust checks, desktop packaging and Android release build; see
+`.github/workflows/`.
+
+## Repository layout
+
+- `anesa-core/` — shared Rust torrent backend, sidecar and JNI bridge.
+- `app/` — Android application module and bundled UI assets (`app/src/main/assets/view/`).
+- `electron/` — Electron shell, interceptor, preload and installer configs.
+- `documentation/` — backend architecture/hardening notes.
+- `tools/` — design/image assets only (no runtime scripts).
+- `vendor/` — local dev-only dependency compatibility shims.
+
+## License
+
+- Original AnimeTV code is licensed under **Apache-2.0** — see [LICENSE](LICENSE).
+- `anesa-core`, derived from Anesa, is licensed under **BUSL-1.1** — see
+  [anesa-core/LICENSE](anesa-core/LICENSE).
+- Combined distributions bundling `anesa-core` with AnimeTV are distributed under
+  BUSL-1.1 with the original Apache-2.0 notices preserved — see [NOTICE](NOTICE).
+
+## Credits
+
+AnimeTV was created by Ahmad Amarullah ([amarullz.com](https://amarullz.com/)).
+The shared torrent backend is derived from Anesa by
+[Apfelchorle](https://github.com/Apfelchorle/anesa).
+
+## Disclaimer
+
+AnimeTV does not host, upload or distribute any media files. It is a torrent client
+and local streaming shell: search results come from public torrent indexes (Nyaa,
+AnimeTosho), and media data comes directly from peers in the BitTorrent network.
+AnimeTV is not affiliated with any index or rights holder. Users are responsible for
+ensuring their use complies with applicable laws and copyright requirements.

@@ -13,6 +13,7 @@
 //! general-purpose SSRF tool, even for hosts an extension asked to enable.
 
 pub mod doh;
+pub mod egress;
 pub mod nat;
 pub mod probe;
 
@@ -209,23 +210,7 @@ impl Resolve for PublicResolver {
 }
 
 pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ipv4) => {
-            let octets = ipv4.octets();
-            !(ipv4.is_private()
-                || ipv4.is_loopback()
-                || ipv4.is_link_local()
-                || ipv4.is_broadcast()
-                || ipv4.is_documentation()
-                || ipv4.is_unspecified()
-                || ipv4.is_multicast()
-                || octets[0] == 0
-                || octets[0] >= 240
-                // Carrier-grade NAT (100.64.0.0/10).
-                || (octets[0] == 100 && (64..=127).contains(&octets[1])))
-        }
-        IpAddr::V6(ipv6) => !crate::security::ipv6_is_blocked(ipv6),
-    }
+    crate::security::is_public_ip(ip)
 }
 
 /// Runtime allowlist for extension-provided CORS hosts. The fixed first-party
@@ -329,19 +314,50 @@ mod tests {
             "192.168.1.1",
             "169.254.10.10",
             "100.64.0.1",
+            "100.127.255.255",
             "0.0.0.0",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.18.0.1",
+            "198.19.255.254",
+            "198.51.100.1",
+            "203.0.113.1",
             "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
             "::1",
             "fc00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::7f00:1",
+            "100::1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "2002::1",
+            "3fff::1",
+            "4000::1",
         ] {
             assert!(
                 !is_public_ip(ip.parse().unwrap()),
                 "{ip} should be rejected"
             );
         }
-        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "100.128.0.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "192.169.0.1",
+            "2001:4860:4860::8888",
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::1",
+        ] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip} should be allowed");
         }
     }

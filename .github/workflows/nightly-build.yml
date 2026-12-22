@@ -3,9 +3,17 @@ on:
     push:
         branches: [ main, master ]
         paths:
-          - 'app/build.gradle'
           - 'anesa-core/**'
-          - 'app/src/main/assets/view/torrent.*'
+          - 'app/build.gradle'
+          - 'app/src/main/AndroidManifest.xml'
+          - 'app/src/main/java/**'
+          - 'app/src/main/res/**'
+          - 'app/src/main/assets/view/**'
+          - 'electron/**'
+          - 'package.json'
+          - 'package-lock.json'
+          - 'vendor/**'
+          - '.github/workflows/nightly-build.yml'
     pull_request:
         branches: [ main, master ]
     workflow_dispatch:

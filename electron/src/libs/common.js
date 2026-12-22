@@ -15,88 +15,62 @@
  *______________________________________________________________________________
  *
  * Filename    : common.js
- * Description : Common libraries
+ * Description : Shared app paths/constants for the torrent-first shell
  *
  */
-const { app, ipcMain } = require("electron");
+const { app } = require("electron");
 const path = require("path");
-const { pathToFileURL } = require('url')
 const fs = require("fs");
 
-const common={
-  UAG: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
-  dns:[
-    "1.1.1.1", /* stub */
-    "1.1.1.1",
-    "1.1.1.1",
-    "1.1.1.1",
-    "1.1.1.1",
-    "1.1.1.1",
-    "1.1.1.1",
-    "1.1.1.1",
-    "1.1.1.1"
-  ],
-  main:{
-    /* animetv.js global object */
-  },
-  config:{},
-  view_dir:"/app/src/main/assets/view/",
-  inject_dir:"/app/src/main/assets/inject/",
-  ui_dir:"/app/src/main/assets/view/ui/",
-  path(filename){
+const VIEW_DIR = "app/src/main/assets/view/";
+
+const common = {
+  UAG:
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+    "(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+  /* Virtual app origin used by the local asset interceptor. */
+  APP_HOST: "1.1.1.1",
+  main: {},
+  path(filename) {
     return path.join(app.getAppPath(), filename);
   },
-  readfile(fn){
-    if (fs.existsSync(fn)){
-      return fs.readFileSync(fn, "utf8");
+  viewDir() {
+    return path.resolve(app.getAppPath(), VIEW_DIR);
+  },
+  /* Resolve a /__view/ asset safely inside the bundled view directory. */
+  viewRequest(relPath) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(String(relPath || ""));
+    } catch (error) {
+      return null;
     }
-    return "";
-  },
-  injectPath(path){
-    return common.path(common.inject_dir+path);
-  },
-  uiRequest(path){
-    let uipath = common.path(common.ui_dir+path);
-    return pathToFileURL(uipath).toString();
-  },
-  injectRequest(path){
-    let injectpath = common.path(common.inject_dir+path);
-    return pathToFileURL(injectpath).toString();
-  },
-  viewRequest(path){
-    let viewpath = common.path(common.view_dir+path);
-    return pathToFileURL(viewpath).toString();
-  },
-  userPath(){
-    return app.getPath('userData');
-  },
-  configPath(){
-    return path.join(common.userPath(), "config.json");
-  },
-  configLoad(){
-    let cfg_path = common.configPath();
-    console.log("[CONFIG][LOAD] "+cfg_path);
-    if (fs.existsSync(cfg_path)){
-      try{
-        var fcfg=fs.readFileSync(cfg_path, "utf8");
-        var cfg_test=JSON.parse(fcfg);
-        if (typeof cfg_test === 'object'){
-          common.config=JSON.parse(fcfg);
-          console.log("[CONFIG][LOAD][LOADED]");
-        }
-      }catch(e){}
+    if (
+      !decoded ||
+      decoded.indexOf("\0") !== -1 ||
+      decoded.indexOf("\\") !== -1 ||
+      decoded.charAt(0) === "/"
+    ) {
+      return null;
     }
+    const root = common.viewDir();
+    let candidate;
+    let realRoot;
+    let realCandidate;
+    try {
+      candidate = path.resolve(root, decoded);
+      if (candidate !== root && !candidate.startsWith(root + path.sep)) {
+        return null;
+      }
+      realRoot = fs.realpathSync(root);
+      realCandidate = fs.realpathSync(candidate);
+      if (!realCandidate.startsWith(realRoot + path.sep)) return null;
+      if (!fs.statSync(realCandidate).isFile()) return null;
+    } catch (error) {
+      return null;
+    }
+    return realCandidate;
   },
-  configSave(){
-    try{
-      console.log("[CONFIG][SAVE] Saved..");
-      let cfg_data = JSON.stringify(common.config, null, '\t');
-      fs.writeFileSync(common.configPath(),cfg_data, "utf8");
-    }catch(e){}
-  },
-  execJs(js){
-    common.main.win.webContents.executeJavaScript('try{'+js+'}catch(e){}');
-  }
 };
 
 module.exports = common;

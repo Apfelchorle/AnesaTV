@@ -1,0 +1,10 @@
+{
+  "name": "image-size",
+  "version": "2.4.0",
+  "description": "Compatibility wrapper exposing the callback API used by appdmg on top of image-size 2.",
+  "license": "MIT",
+  "main": "./index.js",
+  "dependencies": {
+    "image-size-core": "npm:image-size@2.4.0"
+  }
+}

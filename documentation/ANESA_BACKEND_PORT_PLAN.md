@@ -1,452 +1,472 @@
-# Porting the Anesa Backend into AnimeTV
+# Anesa Backend in AnimeTV — Architecture & Hardening
 
-Status: Approved plan (scope locked) — implementation in progress
-License: BUSL-1.1 (combined `anesa-core` + AnimeTV distribution)
+Status: Implemented torrent-first shell; local verification complete, CI/device
+builds pending
+License: Combined distribution is BUSL-1.1 (`anesa-core`) with Apache-2.0 AnimeTV
+notices preserved
 
-## 1. Goal
+## 1. Scope
 
-Give AnimeTV the torrent streaming backend from [Anesa](https://github.com/Apfelchorle/anesa)
-(Rust + Tauri) on **both Android and desktop (Electron)** from a single shared Rust
-crate, without changing AnimeTV's existing streaming-source workflow.
+AnimeTV runs the shared Rust `anesa-core` torrent backend (derived from
+[Anesa](https://github.com/Apfelchorle/anesa)) on Android and desktop Electron from a
+single crate, with a minimal standalone bundled UI:
 
-In scope:
-
-- In-process `librqbit` torrent engine: magnet / `.torrent` add, metadata, file listing,
-  statistics, peers, trackers, protocol status, library persistence, cached torrents,
-  rescan/delete/background removal, available space, incoming-connection probe.
+- In-process `librqbit` torrent engine: magnet / `.torrent` / bare hash add, metadata,
+  file listing, statistics, peers, trackers, protocol status, library persistence,
+  cached torrents, rescan/delete/background removal, available space, speed limits,
+  HTTP webseed source registration, metadata parse caps, and an explicit temporary
+  incoming-connection probe.
 - Local HTTP Range streaming server (loopback only, per-session bearer token).
-- Media pipeline: EBML/Matroska/VTT parsing, attachments, tracks, chapters, embedded
-  subtitle extraction events.
-- Networking: DoH resolver, system resolver with public-address filtering, CORS
-  allowlist, NAT-PMP / UPnP port mapping.
-- HTTP webseeds (`create_http_webseed`) in front of the torrent reader.
-- Settings persistence (`settings.json`) and runtime updates.
-- Discovery: Nyaa RSS and AnimeTosho search, feeding torrent results into the UI.
-- Lightweight torrent browser / library UI in AnimeTV (Android WebView assets and
-  Electron renderer), playback through a dedicated torrent player overlay (ExoPlayer
-  on Android, video.js iframe on Electron).
+- Media pipeline: EBML/Matroska/VTT parsing, attachment serving, tracks, chapters and
+  extracted subtitle cues.
+- Discovery search: Nyaa RSS and AnimeTosho public search pages.
+- Networking: optional DoH resolver (or system DNS) with public-address filtering,
+  loopback SOCKS5 egress filter, and temporary NAT-PMP/UPnP mapping only for the
+  incoming-connection probe.
+- Android native shell: locked-down WebView for bundled UI, JNI bridge, foreground
+  service, native media3 ExoPlayer.
+- Electron shell: sandboxed BrowserWindow, local HTTPS interceptor, minimal preload,
+  loopback sidecar manager, video.js player iframe.
 
-Out of scope (desktop-only / unrelated Anesa features):
+Out of scope / removed:
 
-- Tray icon, window management, deep links, single-instance handling.
-- Discord Rich Presence, casting / DLNA, remote-access host server, auto-updater,
-  NSFW/extension proxy plumbing, NZB client (methods remain stubbed and return a clear
-  error, as in Anesa).
+- Provider-scraping UI, injected provider pages, provider login/catalog code, remote
+  script loaders (`kai`), and provider/updater release metadata artifacts. The old
+  `m.js`/provider asset stack is deleted; only the torrent UI shell remains in
+  `app/src/main/assets/view/`.
+- Tray icon, deep links, single-instance handling, Discord Rich Presence, casting /
+  DLNA, remote-access HTTP host server, auto-updater, NSFW/extension proxy plumbing.
+- NZB/Usenet downloads: `torrent_create_nzb` and NZB client paths return a clear
+  "not implemented" error.
+- Account/auth relay infrastructure is not in this tree: the AniList QR relay lives in
+  `Apfelchorle/cqn` and the MAL relay endpoint is `animetv.amarullz.com`. The current
+  minimal shell exposes torrent discovery and playback only.
 
 ## 2. Architecture
 
 ```
-                    ┌──────────────────────────────────────────┐
-                    │            anesa-core (Rust)             │
-                    │  torrent::* | net::* | security | settings│
-                    │  Core facade + JSON dispatch + events     │
-                    └───────────────┬───────────┬───────────────┘
-                                    │           │
-                 feature = "jni"    │           │   bin anesa-sidecar
-                                    │           │
-                     ┌──────────────▼──┐   ┌────▼─────────────────┐
-                     │ libanesa_core.so│   │ loopback HTTP+SSE    │
-                     │ Android JNI     │   │ (127.0.0.1 + token)  │
-                     └───────┬─────────┘   └────┬─────────────────┘
-                             │                  │
-                ┌────────────▼────────┐  ┌──────▼──────────────┐
-                │ AnesaCore.java      │  │ Electron main       │
-                │ AnesaTorrentService │  │ sidecar manager     │
-                │ AnesaBridge (JS)    │  │ IPC + preload       │
-                └────────────┬────────┘  └──────┬──────────────┘
-                             │                  │
-                ┌────────────▼──────────────────▼──────────────┐
-                │   AnimeTV WebView UI (assets/view/torrent.js)│
-                │   Torrent search / files / library / player  │
-                └──────────────────────────────────────────────┘
+                    ┌──────────────────────────────────────────────┐
+                    │              anesa-core (Rust)               │
+                    │ torrent · stream server · media/subtitles    │
+                    │ discovery · net (DoH/egress/NAT/probe)       │
+                    │ security · settings · Core JSON dispatch     │
+                    └────────────┬──────────────────┬──────────────┘
+                                 │                  │
+                   feature=jni   │                  │   bin anesa-sidecar
+                                 │                  │   (127.0.0.1 + token)
+                       ┌─────────▼────────┐  ┌──────▼─────────────────┐
+                       │ libanesa_core.so │  │ loopback JSON-RPC + SSE│
+                       │ Android JNI      │  └──────┬─────────────────┘
+                       └─────────┬────────┘         │
+                                 │           ┌──────▼──────────────┐
+                    ┌────────────▼────────┐  │ Electron main       │
+                    │ AnesaCore.java      │  │ sidecar manager     │
+                    │ AnesaBridge.java    │  │ HTTPS interceptor   │
+                    │ AnesaTorrentService │  │ IPC + preload       │
+                    │ AnimeView (WebView) │  └──────┬──────────────┘
+                    │ ExoPlayer           │         │
+                    └────────────┬────────┘         │
+                                 │                  │
+                    ┌────────────▼──────────────────▼──────────────┐
+                    │  Bundled local UI (/__view/main.html)        │
+                    │  torrent.js / torrent.css / ui/player.*      │
+                    └──────────────────────────────────────────────┘
 ```
 
-### 2.1 `anesa-core` crate
+### 2.1 `anesa-core`
 
-`AnimeTV-master/anesa-core/` is a Tauri-free library extracted from Anesa's
-`src-tauri/src`:
+Crate root: `anesa-core/`. Feature-gated builds:
 
-- `torrent/` — engine, stream server, library, media/subtitles, scrape, sources.
-- `net/` — DoH, system resolver, public-IP guard, NAT/UPnP, incoming probe.
-- `security.rs`, `settings.rs`, `events.rs` — validation and persistence.
-- `core.rs` (new) — `Core` facade owning settings, network state, torrent state and an
-  event broadcast channel. Exposes an async JSON dispatch method with explicit argument
-  validation, matching the Anesa Tauri command surface.
-- `discover.rs` (new) — Nyaa RSS and AnimeTosho search parsers using the core HTTP client.
-- `jni_bridge.rs` (new, `feature = "jni"`) — JNI entry points for Android.
-- `bin/anesa_sidecar.rs` (new, `feature = "sidecar"`) — loopback JSON-RPC + SSE server
-  for the Electron shell.
+- default library build (`cargo test --lib`, `cargo check --all-targets`);
+- `--features jni` builds the Android cdylib entry points (`src/jni_bridge.rs`);
+- `--features sidecar` builds `src/bin/anesa_sidecar.rs`.
 
-Tauri-only calls (`tauri::async_runtime::spawn`, event emission to a window) are
-replaced by `tokio::spawn` and a `tokio::sync::broadcast` event channel. The three
-spawn sites in Anesa were the only Tauri dependencies inside the extracted modules.
+Modules:
 
-### 2.2 Android integration
+- `core.rs` — `Core` facade owning settings, network state, torrent backend and an
+  event broadcast channel. `dispatch(&str, Value)` validates parameters, rejects
+  non-object params, normalizes errors and emits events. `status` reports
+  `{version, engine, streamPort, downloadDir}` (effective configured download dir or
+  default).
+- `security.rs` — conservative `is_public_ip` predicate covering IPv4 special-use,
+  private, CGNAT, loopback, link-local, multicast/reserved ranges and IPv6 forms that
+  embed IPv4 or fall outside global unicast (`2000::/3` minus Teredo/ORCHID/6to4/
+  documentation). Also validates external URLs, loopback-only player URLs, absolute
+  download directories, infohashes/torrent identifiers, and remote fetch URLs
+  (http/https, credentials rejected, public IP literal required). Exposes the local
+  librqbit P2P blocklist ranges.
+- `settings.rs` — `settings.json` load/atomic write (temp file + fsync + rename,
+  `0600` file, `0700` parent on Unix) with mutex-serialized updates and best-effort
+  legacy Electron settings import.
+- `net/doh.rs` — JSON DoH (`application/dns-json`) resolver. HTTPS only, default port
+  only, no redirects, 5 s query timeout, TTL cache, fixed bootstrap IPs for known
+  providers (Cloudflare/Google/Quad9/OpenDNS). Falls back to system resolution on
+  transport errors, not on valid NXDOMAIN/NODATA.
+- `net/mod.rs` — request clients with `redirect(Policy::none())`, connect/request
+  timeouts, and a `PublicResolver` wrapper that drops non-public resolved addresses.
+  The proxy client is used for Rust-side fetches; redirect hops are revalidated
+  manually by discovery and `.torrent` fetch code. Dynamic CORS host allowlist
+  validation is capped at 32, exact HTTPS hostnames only (not used by the stream
+  server).
+- `net/egress.rs` — loopback SOCKS5 CONNECT proxy bound to `127.0.0.1:0`.
+  `librqbit` tracker and peer traffic is pointed at it via `socks5h://`. It accepts
+  only loopback clients, handles CONNECT only (no BIND/UDP ASSOCIATE), resolves
+  domain names through the core's public resolver, pins the vetted IP literal before
+  connecting (DNS rebinding defense), rejects non-public destinations, caps
+  concurrent connections (128), and bounds handshake/connect time.
+- `net/nat.rs` / `net/probe.rs` — explicit incoming-connection probe only: binds a
+  temporary DHT node on a public-filtered socket, requests short-lived NAT-PMP/UPnP
+  mappings, announces a test infohash and waits up to 30 s for a public peer request.
+  No background NAT keepalive is started for the torrent session and librqbit's own
+  UPnP forwarding is disabled.
+- `torrent/sanitize.rs` — untrusted magnet/torrent rewriting before librqbit:
+  - magnets: validate btih, drop unknown params (including `xs`/`ws`), drop UDP and
+    other non-HTTP(S) trackers, reject non-public/credentialed/control-char tracker
+    URLs; fall back to fixed public HTTP(S) trackers only if none remain;
+  - `.torrent`: bencode rewriter preserves top-level values and the `info`
+    dictionary (infohash preserved) while replacing `announce`/`announce-list` with
+    sanitized HTTP(S) trackers; bounded length/depth/byte caps.
+- `torrent/rqbit.rs` — librqbit session with:
+  - DHT disabled (`dht: None`), local service discovery disabled, UPnP disabled;
+  - loopback SOCKS5 egress proxy configured in session `connect` options;
+  - locally generated `file://` P2P blocklist derived from `P2P_BLOCKLIST_RANGES`;
+  - per-torrent peer limit / rate limits from validated settings;
+  - streaming download selection, file list cap (`10_000` files), metadata parse
+    timeout/caching, attachment/media parsing limits;
+  - local streaming server bound to `127.0.0.1:0` with a random per-session token;
+  - `protocol_status` reports DHT/LSD truthfully and PeX availability
+    (`!is_private`; librqbit enables PEX for non-private torrents unconditionally);
+  - remote `.torrent` URLs are fetched by `core::fetch_torrent_bytes` through the
+    public-filtered client (32 MiB cap, every redirect revalidated), never by
+    librqbit's own HTTP client.
+- `torrent/stream_server.rs` — axum loopback server. Route takes
+  `/stream/{token}/{hash}/{file_id}/{filename}` and
+  `/attachment/{token}/{hash}/{file_id}/{att_id}/{filename}`; validates token in
+  constant time, only serves known torrent files/attachments, supports single HTTP
+  Range requests, caps concurrent stream responses at 16, sanitizes MIME/filename
+  headers, no-store/no-sniff, and no wildcard CORS layer. Out-of-range/malformed
+  requests are rejected.
+- `torrent/scrape.rs` / `torrent/media.rs` / `torrent/subtitles.rs` /
+  `torrent/library.rs` / `torrent/source.rs` — tracker scraping through filtered
+  clients, media parsing with bounds, subtitle cue extraction, atomic library/cache
+  persistence, HTTP webseed sources.
+- `discover.rs` — Nyaa RSS and AnimeTosho HTML parsing through the filtered proxy
+  client; query trimmed, max 200 chars, limit clamped 1..50, redirects revalidated
+  manually, result ordering deterministic when combining sources.
+- `jni_bridge.rs` — JNI entry points with a bounded core-handle registry (max 8),
+  handle validation, lock-free RPC calls, and clamped event-poll timeout.
+- `bin/anesa_sidecar.rs` — loopback HTTP sidecar:
+  - binds `127.0.0.1:0` (or `--port`), prints a single
+    `ANESA_READY {"port":...,"token":"..."}` line on stdout;
+  - bearer token from `--token` / `ANESA_SIDECAR_TOKEN` / random 24-byte value,
+    minimum 16 chars; constant-time comparison on every `/rpc` and `/events`
+    request;
+  - `POST /rpc` JSON envelope `{id, method, params}` → `{id, ok, value|error}`,
+    `GET /events` SSE `CoreEvent` stream, `GET /health`;
+  - 1 MiB body limit; no CORS headers; graceful shutdown on SIGINT/SIGTERM.
 
-- `AnesaCore.java` loads `libanesa_core.so` and exposes native init/call/shutdown.
-- `AnesaTorrentService` is a foreground service (with notification channel and
-  `dataSync`/`specialUse` notification) that owns the core while the app is in use;
-  it is started when the torrent UI or a torrent stream is first used.
-- `AnesaBridge` is registered as `_JSAPI` methods on the existing `AnimeView` WebView:
-  - `anesaCall(callId, method, paramsJson)` → async result via
-    `window.__ANESA_CALLBACK(callId, resultJson)`.
-  - events via `window.__ANESA_EVENT(eventJson)`.
-- `AnimeView` special-cases loopback stream URLs (`127.0.0.1` / `localhost`) so no
-  origin/referer headers are attached for local torrent streams, and routes `.mkv`
-  through progressive media source.
-- `AndroidManifest.xml` adds network, foreground service, notification and wake-lock
-  permissions as required for background streaming.
+## 3. Android integration
 
-### 2.3 Desktop (Electron) integration
+Files: `app/src/main/java/com/amarullz/androidtv/animetvjmto/`
 
-- `electron/src/libs/anesa.js` owns the sidecar lifecycle:
-  - Spawns `anesa-sidecar` with `--config-dir`, `--data-dir`, `--download-dir` and
-    `--port 0`; the bearer token is passed through `ANESA_SIDECAR_TOKEN`.
-  - The sidecar binds `127.0.0.1:0` and prints
-    `ANESA_READY {"port":...,"token":"..."}` on stdout.
-  - RPC envelope is `{id, ok:true, value}` or `{id, ok:false, error}`, with a 120 s
-    request timeout.
-  - Subscribes to `/events` (SSE), reconnects with exponential backoff, and forwards
-    `{event, payload}` to the renderer.
-  - Emits `core://unavailable` when the sidecar exits unexpectedly; the process is
-    stopped on `before-quit`.
-  - Missing-binary error: `Torrent engine unavailable: anesa-sidecar binary not found.
-    Build it with \`npm run build-sidecar\` or set ANESA_SIDECAR_PATH.`
-- `preload.js` exposes:
-  - `_JSAPI.anesaCall(method, params)` → Promise via
-    `ipcRenderer.invoke('anesa-call', {method, params})`.
-  - `_JSAPI.anesaOnEvent(cb)` → registers an `anesa-event` IPC listener and returns an
-    unsubscribe function.
-  - `_JSAPI.isElectron()` → `true` (`m.js` derives `_ISELECTRON` from it).
-- `animetv.js` starts the sidecar on `app.whenReady`, forwards events to the window with
-  `webContents.send('anesa-event', event)`, restarts it when an RPC arrives while it is
-  not ready (using the stored event-forwarding callback), and stops it on quit.
-- Packaging: a `build-sidecar` npm script builds the release binary in `anesa-core`;
-  platform packaging copies it into resources (`asarUnpack`/extra resource). If the
-  binary is absent the torrent UI degrades cleanly without affecting normal playback.
+- `Conf.java` — locked virtual origin `1.1.1.1` and static user agent.
+- `AnesaCore.java` — loads `libanesa_core.so` with error capture, creates
+  `files/anesa/config`, `files/anesa/data`, and download dir (external Downloads
+  subdir when available), keeps native core handle, exposes synchronous JSON
+  envelope calls, and polls events on a daemon thread (`nativePollEvent` 500 ms).
+  `nativeCall` is not executed while holding the class monitor.
+- `AnesaBridge.java` — registers as `_JSAPI`:
+  - `anesaCall(callId, method, paramsJson)` validates call id length, method
+    allowlist, 1 MiB params cap and JSON object shape; executes on a bounded thread
+    pool (max 6, bounded queue/active call limit) and posts
+    `window.__ANESA_CALLBACK(callId, envelopeJson)` to the UI;
+  - auto-starts `AnesaTorrentService` and `AnesaCore`; resets stale `streamPort` to
+    0 when `status` fails / engine stops; generation guards prevent callbacks/events
+    from leaking across detach/shutdown; `shutdown` waits for active calls and stops
+    the service/core.
+  - events are delivered as `window.__ANESA_EVENT(eventJson)`.
+- `AnesaTorrentService.java` — non-exported foreground service (`dataSync`) with a
+  low-importance notification channel and immutable content intent; stops the core
+  on destroy.
+- `AnimeView.java` — WebView and native player owner:
+  - loads only `https://1.1.1.1/__view/main.html`; navigation to anything else,
+    including query/fragment URLs, is blocked;
+  - `shouldInterceptRequest` serves only `GET`/`HEAD` under `/__view/`, rejects
+    backslashes, NUL, control chars, empty/`.`/`..` segments and overlength paths,
+    reads from APK assets `view/`, sets MIME type, `no-store`, `nosniff`,
+    `Referrer-Policy: no-referrer`, and CSP per HTML file (`main.html`,
+    `ui/player.html`, otherwise strict `default-src 'none'`); everything else is a
+    404 response with no-store/nosniff;
+  - WebSettings: JavaScript enabled only for bundled UI; windows disabled, file and
+    content access disabled, universal/file URL access disabled, save form data off,
+    DOM storage/database off, geolocation off, mixed content never, cache
+    `LOAD_NO_CACHE`, zoom off;
+  - native `ExoPlayer` with `LoopbackHttpDataSource`; `isAllowedVideoUrl` accepts
+    only `http://127.0.0.1:<active streamPort>/stream/...` or `/attachment/...`
+    with no userinfo/query/fragment, matching the active `AnesaBridge` stream port
+    and exact stream path regex;
+  - lifecycle handles media session state, rotation/orientation, IME visibility,
+    back-key delegation to `AnesaUI.onBackPressed()`, and activity finish.
+- `LoopbackHttpDataSource.java` — media3 HTTP data source that revalidates URL before
+  every open, never follows redirects (even same-protocol), rejects non-GET, sends
+  only allowlisted headers (no host/cookie/authorization/proxy-auth/connection/
+  content-length/range/accept-encoding overrides), enforces Range semantics
+  (200 only for position 0, 200 with nonzero position rejected, 206 expected for
+  ranged requests), bounds connect/read timeouts, exposes response headers only
+  from the live connection, and cleans up streams/connections.
+- `MainActivity.java` — maps TV/remote/media keys to the UI numeric key events,
+  debounces play/pause, owns media session, saves/restores view state, and calls
+  `AnesaBridge.shutdown` when finishing.
+- Manifest/resources: `allowBackup="false"`, non-exported foreground service,
+  permissions limited to network/foreground service/notifications; `network_security_config`
+  permits cleartext only for `127.0.0.1` and `localhost` (base cleartext false) on
+  API 24+; manifest `usesCleartextTraffic="true"` remains for API 22–23 fallback
+  where the network security config is not applied. App traffic is HTTPS to the
+  locked origin or loopback stream validated above.
 
-### 2.4 UI and playback
+Gradle (`app/build.gradle`): compileSdk 34, targetSdk 34, minSdk 22, NDK
+27.2.12479018, Java 8 source/target, `cargo ndk` tasks build `libanesa_core.so`
+(debug `arm64-v8a,armeabi-v7a,x86_64`; release `arm64-v8a` overridable with
+`-PanesaAbis=...`) with 16 KB page-size linker flag; release signing only when
+`RELEASE_STORE_FILE` is provided; media3 ExoPlayer/datasource/common 1.4.1 only.
 
-- New assets `assets/view/torrent.js` and `assets/view/torrent.css`, plus a Torrents
-  header entry (`#home_torrents`) after `#home_settings`.
-- `torrent.js` is an IIFE exposing `window.AnesaUI` with `init()`, `open()` and
-  `onKey(c)`. It is loaded before `m.js`; top-level code only defines the IIFE and the
-  `window.__ANESA_CALLBACK` / `window.__ANESA_EVENT` hooks - every `m.js` global (`$`,
-  `_API`, `listOrder`, `special`, key constants) is used only from functions invoked
-  after `m.js` has loaded. `home.init` calls `AnesaUI.init()`.
-- Overlay DOM: `#anesa_ui` and a sibling `#anesa_player` inside `#animetv`, built
-  programmatically in `init()` (content-safe helpers, `textContent`, or escaping).
-  `#anesa_ui` sits around z-index 21000 and `#anesa_player` around 22000 so
-  `#listorder` (49999), popups (29999) and the toast stay above.
-- Header integration in `m.js`:
-  - `home.header_items` becomes `[home_search, home_homepage, home_mylist,
-    home_schedule, home_settings, home_torrents, home_logo]`.
-  - `init_sidebar_mode` uses index 6 for sidebar/logo; the voice item becomes 7.
-  - `header_item_click`: hsel 5 opens the torrent UI, hsel 6 is the sidebar.
-  - `header_keycb` Enter: sel 4 settings, sel 5 torrent UI, sel 6 sidebar, sel 7 voice;
-    `directsidebar` checks use 6.
-  - `home.keycb` delegates to `AnesaUI.onKey(c)` after the `listOrder` / `_MAL` popups
-    and before `home.onsearch` / `home.onsettings`; a `true` return stops handling.
-- Input works with remote/TV keys, mouse and touch: Up/Down rows, Left/Right tabs at the
-  root, Enter primary, Menu (or per-row buttons) secondary, Back unwinds the view stack.
-  The active row is tracked and scrolled into view; row click triggers the primary
-  action; action buttons stop propagation. While the overlay or player is open all keys
-  are consumed (`KBACK` 27, `KENTER` 13, `KENTER_UP` 1013 ignored, `KMENU` 93,
-  `KPLAY` 402, arrows 37-40).
+## 4. Electron integration
 
-#### 2.4.1 Overlay layout and navigation
+Files: `electron/src/`
 
-- Structure: header (brand, engine status, tabs, close), pane, footer hints.
-- Root tabs: Search, Active, Library, Settings. The root tab view is the bottom of a
-  view stack; Files and Details views are pushed on top and popped by Back. Back on the
-  root closes the overlay.
-- No RPC runs during `init()`. Status is fetched lazily on first open. When the engine
-  is unavailable or degraded the overlay shows a friendly message with a Retry action
-  instead of auto-retrying in a loop.
+- `animetv.js` (main process):
+  - Squirrel Windows install/update shortcut handling only;
+  - BrowserWindow security options: `webSecurity`, `contextIsolation: true`,
+    `sandbox: true`, `nodeIntegration: false`, `nodeIntegrationInSubFrames: false`,
+    `webviewTag: false`, `spellcheck: false`, devtools only when unpackaged;
+  - denies all session permission requests/checks/device permissions, cancels all
+    downloads, denies window-open requests and webview attachment globally;
+  - main-frame navigation/redirect allows only exact
+    `https://1.1.1.1/__view/main.html` with no query/hash/credentials;
+  - `ipcMain.handle("anesa-call")` requires sender = main window webContents, frame
+    = mainFrame, frame URL = exact main shell URL, and method in the 23-method
+    allowlist; then forwards to sidecar RPC;
+  - starts sidecar on `whenReady`, stops on `before-quit`, forwards `anesa-event`
+    to the window.
+- `libs/anesa.js` — sidecar manager:
+  - validates sidecar binary path strictly: absolute, canonical realpath, regular
+    file, executable, owned by current user or root, not group/world-writable;
+    ancestor directories likewise owned by user/root, non-sticky shared-writable
+    directories rejected; supports `ANESA_SIDECAR_PATH` override with the same
+    validation; searches packaged/unpacked/dev locations;
+  - creates config/data dirs with `0700` and chmods on Unix;
+  - spawns `anesa-sidecar --config-dir ... --data-dir ... --download-dir ... --port 0`
+    with random 32-byte token in `ANESA_SIDECAR_TOKEN`; requires
+    `ANESA_READY` line token/port match within 30 s and caps startup stdout buffer at
+    1 MiB;
+  - RPC request timeout 120 s, response id must match, `streamPort` is read only
+    from successful object responses inside 1..65535;
+  - SSE reconnect with exponential backoff capped at 5 s, 1 MiB buffer cap, JSON
+    event parsing errors ignored; emits `core://unavailable` on unexpected exit.
+- `libs/intercept.js` — custom `https` protocol handler:
+  - URL must be `https://1.1.1.1/...` with no credentials/port;
+  - `/__view/*` serves only `GET`/`HEAD` from resolved and realpath-contained files
+    under `app/src/main/assets/view/`, with MIME/type map, `nosniff`,
+    `Referrer-Policy: no-referrer`, `Cache-Control: no-cache`, per-HTML CSP
+    (`main.html`, `ui/player.html`, strict default otherwise);
+  - `/__torrentstream/?url=...` accepts only `GET`/`HEAD` with target
+    `http://127.0.0.1|localhost|[::1]|::1:<active streamPort>/stream/...` or
+    `/attachment/...` with no query/hash/credentials, exact route regex, active
+    port match; forwards only Range/If-Range headers, uses `redirect: "manual"`,
+    rejects 3xx responses, strips cookies/connection/proxy/transfer headers, sets
+    `nosniff`/`no-store`;
+  - every other request returns 404 with `no-store`/`nosniff`;
+  - `viewRequest` resolves paths inside view root, rejects NUL/backslash/absolute/
+    traversal, checks `realpath` containment and regular file.
+- `preload.js` — exposes `_JSAPI` only when `process.isMainFrame`; API limited to
+  `isElectron: true`, `anesaCall(method, params)` via `ipcRenderer.invoke`, and
+  `anesaOnEvent(cb)` returning unsubscribe. No raw `ipcRenderer`, Node or shell
+  exposure.
+- `libs/common.js` — app origin `1.1.1.1`, user agent, path helpers and safe
+  `/__view/` resolution.
+- `win/squirrel.js`, `win/args.js` — Windows installer shortcuts only.
+- `build-sidecar.js` — builds `anesa-sidecar` with Cargo (`--release` or `--debug`,
+  optional `--target`) and copies into `electron/bin/` (chmod 0755 on Unix),
+  removing stale opposite-platform binary names.
 
-#### 2.4.2 Search tab
+## 5. UI and playback
 
-- Root rows: query prompt, source menu (`all` / `nyaa` / `animetosho`), limit prompt
-  (1..50), Run Search, and Add Magnet/URL/hash.
-- Calls `discover_search {query, source, limit}`. Results show title plus metadata
-  (source, size, seeders, leechers, downloads, published, category).
-- Primary action streams: `add_torrent {id, media_id:0, episode:0, background:false}`
-  → opens Files. Secondary actions: Background Download (`background:true`, toast and
-  stay) and Details.
-- Torrent source preference: `magnet || torrentUrl || infoHash`.
+Assets: `app/src/main/assets/view/`
 
-#### 2.4.3 Active tab
+- `main.html` — minimal shell document loading only `/__view/torrent.css`,
+  `/__view/torrent.js`, preloaded local fonts (`firac.ttf`, `icon.woff2`), CSP
+  `default-src 'self'; script-src 'self'; style-src 'self'; ... object-src 'none';
+  base-uri 'none'; form-action 'none'`.
+- `torrent.js` — self-contained IIFE exposing `window.AnesaUI`,
+  `window.__ANESA_CALLBACK`, `window.__ANESA_EVENT`, `window._KEYEV`; builds all DOM
+  programmatically without injecting untrusted HTML; handles:
+  - Root tabs: Search, Active, Library, Settings, plus Files/Details view stack.
+  - Search: Nyaa / AnimeTosho / all, query prompt, limit 1..50, add magnet / URL /
+    infohash, background download, details.
+  - Active: `torrent_active` + `torrent_library` polling every ~1.8 s only while
+    visible/open/root tab active, non-overlapping requests, unchanged-signature
+    render skip, actions for files, rescan, remove background, delete (confirm),
+    details/protocol status.
+  - Library: `torrent_library` + `torrent_cached`; rescan/delete/details/add;
+  - Settings: download folder (`set_download_dir`), available space, incoming port
+    check (`torrent_check_incoming_connections`), DHT toggle (compatibility label;
+    backend DHT always off), PeX compatibility flag, streamed download, persist,
+    speed limit, connection budget, max connections, torrent port, DoH URL
+    (`set_doh`), NZB unsupported notice; settings auto-save full `ClientSettings`
+    through `update_settings` and reload on failure.
+  - Files / Details: file list with video detection, primary play for video files,
+    details with media/protocol info, back pops the stack.
+  - Subtitle events (`torrent://subtitle`): cues cached per `(hash, id)`, track menu
+    from `torrent_tracks` with Off support, ASS/SSA sanitizing (alignment
+    detection, stripping `{...}` override tags, `\N`/`\n`/`\h`, HTML escaping),
+    active cue rendering with duration/fallback timing.
+- `ui/player.html`, `ui/player-config.js`, `ui/player.css`, `ui/player.js`,
+  `ui/video.min.js` — Electron player iframe for video.js. Player CSP allows
+  `'self'` scripts and inline styles (video.js), no remote sources; player accepts
+  only same-origin `/__torrentstream/` proxy URLs or direct loopback HTTP URLs,
+  maps container types (mp4/webm/m3u8), and exchanges JSON `{vcmd, val}` messages
+  with the parent while the parent filters `e.source === iframe.contentWindow`.
+  Android uses native ExoPlayer instead of this iframe.
+- `torrent.css` — local overlay/player styling.
 
-- Loads `torrent_active` and `torrent_library`. Polls every ~1.5-2 s only while the
-  overlay is open, the root Active tab is visible and the document is visible; requests
-  never overlap; unchanged data signatures skip re-rendering; the selected row is
-  preserved by key.
-- Rows show name, progress, speed, peers, size and ETA.
-- Primary opens Files with
-  `add_torrent {id: hash, media_id: lib.mediaId||0, episode: lib.episode||0,
-  background:false}` (stream URLs only exist in `TorrentFile` results).
-- Secondary: Rescan (`torrent_rescan`), Remove Background
-  (`torrent_remove_background`), Delete (`torrent_delete`, with confirmation),
-  Details (`torrent_info {hash}` + `torrent_protocol_status {hash}`).
+## 6. RPC and data contract
 
-#### 2.4.4 Library tab
+Transport:
 
-- Loads `torrent_library` and `torrent_cached` (array of hashes); renders library rows
-  and cached-only rows.
-- Primary opens Files (library rows keep `mediaId`/`episode`; cached-only rows add the
-  cached hash). Secondary: Rescan, Delete, Details, Remove Background (when
-  `entry.background`), Add (cached-only).
+- Electron: `_JSAPI.anesaCall(method, params)` → `anesa-call` IPC → sidecar
+  `POST /rpc` with bearer token; 120 s timeout; `_JSAPI.anesaOnEvent(cb)` receives
+  sidecar SSE events forwarded by main IPC.
+- Android: `_JSAPI.anesaCall(callId, method, paramsJson)` → `AnesaBridge.call` →
+  native core call; callback envelope via `window.__ANESA_CALLBACK`; 130 s JS
+  timeout; events via `window.__ANESA_EVENT`.
 
-#### 2.4.5 Files and Details
+Commands (`Core::dispatch`):
 
-- Files view lists `TorrentFile[]` with name/type/size. Video detection uses MIME
-  `video/` or a known extension. Primary plays a video; for non-video files primary
-  opens Details with a "not playable" note. Secondary opens Details
-  (`torrent_file_info {hash}`). Back returns to the parent tab.
-- Details display `torrent_info`, `torrent_file_info` (path/name/size/progress/
-  selections), and `torrent_protocol_status` (dht, lsd, pex, nat, forwarding,
-  persisting, streaming). `FileInfo` has no path, so the path comes from the matching
-  `TorrentFile` by `id`. Back pops the stack.
-
-#### 2.4.6 Settings tab
-
-- Loads `get_settings` and `status`. Rows: Download Folder (`set_download_dir {path}`),
-  Available Space (`torrent_check_available_space` → number), Incoming Port Check
-  (`torrent_check_incoming_connections {port}`, ~30 s with a warning), Disable DHT,
-  Disable PeX, Streamed Download, Persist Torrents, Download Limit presets/custom,
-  Connection Budget, Max Connections, Torrent Port, DHT Port, DoH URL (`set_doh
-  {dns}`), and an NZB unsupported note.
-- Values are validated in JS (ranges, ports, URLs). Each change auto-saves the full
-  `ClientSettings` through `update_settings {settings: fullClientSettings}`; failures
-  reload the settings and show the error. All other `get_settings` keys are preserved.
-- Semantics: `torrentDht == true` disables DHT; `torrentPex == true` disables PeX;
-  `torrentSpeed` is MB/s (<= 0 unlimited). Defaults: `torrentSpeed=40`,
-  `torrentStreamedDownload=true`, `connectionBudget=500`, `maxConns=50`,
-  `torrentPort=0`, `dhtPort=0`, `torrentPersist=false`, `nzbPort=119`,
-  `nzbPoolSize=5`, `remoteAccess="off"`.
-
-### 2.5 Playback
-
-#### Android (native ExoPlayer)
-
-- The player overlay is dedicated (`#anesa_player`), not the existing `pb` internals,
-  and never depends on `pb.data`.
-- Opens the loopback URL directly with `_JSAPI.videoSetUrl(url)`; ExoPlayer
-  auto-plays. Loopback streams use `ProgressiveMediaSource` for non-HLS/DASH media or
-  video extensions and HLS otherwise.
-- Adds `body.playback_on_video` and `anesa_playing`, calls `_JSAPI.setLandscape(true)`,
-  and hides `#anesa_ui`, `#animebg` and `#home` while keeping `#anesa_player`
-  transparent with controls and the subtitle layer visible above the native
-  SurfaceView.
-- Progress polls `videoGetPosition()` (ms, ceil), `videoGetDuration()` (ms, floor),
-  `videoIsPlaying()` and `videoBufferPercent()` (int percent, -1 when no URL). Controls
-  call `videoPlay(bool)` and `videoSetPosition(ms)`.
-- Closing calls `_JSAPI.videoSetUrl("")` (stops and clears the source), removes the
-  classes, and calls `_JSAPI.setLandscape(false)`.
-
-#### Electron (video.js iframe)
-
-- Creates `/__view/ui/player.html?<raw loopback URL>` inside the player overlay.
-  `nodeIntegrationInSubFrames: true` makes the preload `_JSAPI` available in the frame;
-  `player.html` falls back to `video/mp4` for non-m3u8 loopback URLs.
-- The parent listens for `message`, filters `e.source === iframe.contentWindow` while
-  the player is active, and exchanges JSON strings `{vcmd, val}`.
-- Commands: `play`, `pause`, `seek`, `seconds`, `speed`, `scale`, `quality`,
-  `audiolang`.
-- Events: `initializing(1)`, `ready`/`timing`, `time`/`timing`, `play(1)`, `pause(0)`,
-  `seek`/`timing`, `complete(0)`, `resolution`, `langavail`. Timing is seconds
-  `{position, duration, buffer}`; buffer is `bufferedEnd` seconds and is converted to a
-  percentage via duration.
-- Commands are queued until `ready`/`initializing`; `quality` and `audiolang` are
-  re-sent on those events. The stub preload video methods are ignored. The iframe is
-  `pointer-events:none` in the overlay CSS.
-
-#### Player controls and subtitles
-
-- Overlay controls: title, progress/seek bar, play/pause, ±10 s, ±15 s, subtitle track
-  menu / Off, Back. Ended state offers replay. Keys: Back closes, Enter/`KPLAY`
-  toggles, Left/Right ±10 s, Up/Down ±15 s, Menu opens subtitles; Enter-up 1013 is
-  consumed and ignored.
-- Subtitle events: `{event:"torrent://subtitle", payload:{hash, id, subtitle:{text,
-  time, duration}, trackNumber}}` (milliseconds). `torrent_tracks {hash, id}` returns
-  `SubtitleTrack[]`; `torrent_subtitles {hash, id}` returns null and starts streaming
-  cached plus live cues. Cues are buffered per `(hash, id)` and filtered by the active
-  hash/id/track. The default track prefers `default:true`, else the first; Off is
-  allowed.
-- ASS/SSA sanitizing: detect `\an1..9` alignment (top/middle/bottom), strip `{...}`
-  override blocks, convert `\N`/`\n` to line breaks and `\h` to spaces, escape HTML,
-  handle `\r`. A cue is shown when
-  `pos >= time && pos < time + (duration > 0 ? duration : fallback)` where fallback is
-  the next cue delta or 3000 ms.
-
-### 2.6 Bridge and RPC design
-
-- Electron is detected via `_ISELECTRON` / `_JSAPI.isElectron`
-  (`m.js` sets `_ISELECTRON = ('isElectron' in _JSAPI)`).
-- Android: `_JSAPI.anesaCall(callId, method, paramsJson)` returns void and invokes
-  `window.__ANESA_CALLBACK(callId, envelopeJson)` (both JS string values).
-  `AnesaBridge.call` runs the core/service on a background executor and posts callbacks
-  on the main thread; it auto-starts `AnesaTorrentService` and `AnesaCore`. The JS
-  client generates call IDs, keeps a pending map, times out after 130 s, parses the
-  envelope, and rejects with the envelope error. Events arrive through
-  `window.__ANESA_EVENT(eventJson)`.
-- Electron: `_JSAPI.anesaCall(method, params)` returns a Promise; `anesaOnEvent(cb)`
-  registers events and returns an unsubscribe function.
-- Error messages are normalized by stripping
-  `Error invoking remote method 'anesa-call': ` and a leading `Error: `.
-
-### 2.7 Core data contract
-
-- `status` → `{version, engine, streamPort, downloadDir}`; `engine:false` means the
-  degraded `StubTorrentBackend` (empty lists; `add_torrent` and NZB return "Torrent
-  engine unavailable...").
+- `version` → core version string.
+- `status` → `{version, engine, streamPort, downloadDir}`; `engine: false` means
+  degraded `StubTorrentBackend`.
 - `get_settings` → full `AppSettings` (`playerPath`, `torrentPath`, `hideToTray`,
-  `angle`, `doh`, `zoom`, `torrentSettings`); `update_settings` sets `torrentSettings`;
-  `set_doh {dns}`, `set_download_dir {path}` update the rest.
-- `add_torrent {id, media_id?, episode?, background?}` → `TorrentFile[]`; `id` accepts
-  a magnet, `.torrent` URL, bare 40/64-hex hash, or byte array. Loopback/private
-  HTTP URLs and malformed magnets are rejected. Library entries are upserted with
-  `mediaId`/`episode`/`background`.
+  `angle`, `doh`, `zoom`, `torrentSettings`); `update_settings {settings}` persists
+  `ClientSettings`; `set_doh {dns}` (empty clears; otherwise https public URL
+  validated and applied to clients); `set_download_dir {path}` validates an existing
+  absolute non-root directory without traversal.
+- `add_torrent {id, media_id?, episode?, background?}` → `TorrentFile[]`; `id` is a
+  magnet (sanitized), `.torrent` URL (fetched through public-filtered client with
+  redirect validation), bare 40/64-hex infohash or byte array.
 - Single-hash: `torrent_info`, `torrent_file_info`, `torrent_peer_info`,
-  `torrent_trackers`, `torrent_protocol_status` (all `{hash}`).
+  `torrent_trackers`, `torrent_protocol_status`.
 - Hash lists: `torrent_rescan`, `torrent_delete`, `torrent_remove_background`,
-  `torrent_update_peer_counts` (all `{hashes:[...]}`).
-- Lists: `torrent_active` → `TorrentInfo[]`; `torrent_library` → `LibraryEntry[]`
-  (date desc); `torrent_cached` → hash array.
+  `torrent_update_peer_counts`.
+- Lists: `torrent_active`, `torrent_library`, `torrent_cached`.
 - Per-file: `torrent_tracks`, `torrent_chapters`, `torrent_attachments`,
-  `torrent_subtitles` (`{hash, id}`).
-- Utilities: `torrent_check_available_space {path?}` → number;
-  `torrent_check_incoming_connections {port}` → bool;
-  `torrent_download_progress {percent}` emits an event;
-  `torrent_create_http_webseed {hash, url, authorization?, file_index?, rate_limit?}`;
-  `torrent_create_nzb {hash, url}` always errors with "NZB support is not implemented
-  in the anesa-core backend yet".
+  `torrent_subtitles`.
+- Utilities: `torrent_check_available_space {path?}`;
+  `torrent_check_incoming_connections {port}` (30 s max probe, temporary mapping);
+  `torrent_download_progress {percent}` emits event; `torrent_create_http_webseed
+  {hash, url, authorization?, file_index?, rate_limit?}`; `torrent_create_nzb`
+  returns unsupported error.
 - `discover_search {query, source, limit}` → `DiscoveryResult[]` with camelCase
-  `source, title, link, magnet?, torrentUrl?, infoHash?, size, sizeBytes?, seeders?,
-  leechers?, downloads?, category?, published?`. `source` is `all` | `nyaa` |
-  `animetosho`, `limit` clamps to 1..50, the query is trimmed (max 200, empty errors),
-  and `all` sorts by seeders.
-- Main shapes:
-  - `TorrentFile {name, hash, type, size, path, url, lan, id}` (`type` is a MIME type).
-  - `TorrentInfo {name, progress, size:{total,downloaded,uploaded},
-    speed:{down,up}, time:{remaining,elapsed}, peers:{seeders,leechers,wires},
-    pieces:{total,size}, hash}` (`remaining` in ms, progress 0..1).
-  - `LibraryEntry {mediaId, episode, files, hash, progress, date, size, name,
-    background?}` (camelCase, date in epoch ms; background omitted when false).
-  - `FileInfo {name, size, progress, selections}`.
-  - `SubtitleTrack {number, language, type, _compressed, default, forced, name?,
-    header?}`.
-  - `ProtocolStatus {dht, lsd, pex, nat, forwarding, persisting, streaming}`.
-- Stream URLs are
-  `http://127.0.0.1:{port}/stream/{token}/{hash}/{id}/{encodedFileName}` (or the LAN
-  IP in `lan`).
+  fields (`source, title, link, magnet?, torrentUrl?, infoHash?, size, sizeBytes?,
+  seeders?, leechers?, downloads?, category?, published?`), source `all|nyaa|
+  animetosho`, limit 1..50 clamped.
+- `enable_cors {urls}` exists in core dispatch for allowlist validation but is not
+  exposed in the Android or Electron UI allowlists.
 
-## 3. Implementation phases
+Main shapes:
 
-1. **Plan + crate skeleton** _(done)_ — this document; `anesa-core` Cargo manifest,
-   copied modules with Tauri spawns removed; `cargo check`/`cargo test` on host.
-2. **Core facade** _(done)_ — settings/net/torrent lifecycle, JSON dispatch with
-   validation and error normalization, event broadcast, subtitle streaming, discovery
-   search.
-3. **Desktop sidecar** _(done)_ — loopback token-protected JSON-RPC + SSE, CLI args,
-   graceful shutdown, host tests.
-4. **Android native** _(done, NDK build unverified)_ — JNI init/call/shutdown/event
-   bridge, Gradle `cargo ndk` task, `jniLibs` wiring, 16 KB page alignment flags, ABIs
-   (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
-5. **Android Java** _(done, APK build unverified)_ — `AnesaCore`,
-   `AnesaTorrentService` foreground service, `AnesaBridge` registered in `AnimeView`,
-   manifest permissions, loopback stream header exemption, playback wiring.
-6. **Electron** _(done, runtime unverified)_ — sidecar manager, preload/IPC API,
-   packaging config updates.
-7. **UI** _(done, runtime unverified)_ — `assets/view/torrent.js` and
-   `assets/view/torrent.css` (overlay, Search/Active/Library/Settings/Files/Details,
-   remote/TV+mouse+touch navigation, dedicated Android/Electron player overlay,
-   ASS/SSA subtitle rendering), `main.html` / `m.js` header and key wiring.
-8. **Hardening, tests, CI** _(done, CI/device run pending)_ — Rust unit tests for
-   security/settings/parsers, sidecar integration tests, JNI compile check,
-   Android/Electron concurrency and restart fixes, `electron/build-sidecar.js`,
-   `package.json` ignore/`asar.unpackDir`, `.github/workflows/nightly-build.yml`
-   updates, root `NOTICE` file.
+- `TorrentFile {name, hash, type, size, path, url, lan, id}` (`type` is MIME).
+- `TorrentInfo {name, progress, size:{total,downloaded,uploaded},
+  speed:{down,up}, time:{remaining,elapsed}, peers:{seeders,leechers,wires},
+  pieces:{total,size}, hash}`.
+- `LibraryEntry {mediaId, episode, files, hash, progress, date, size, name,
+  background?}`.
+- `FileInfo {name, size, progress, selections}`.
+- `SubtitleTrack {number, language, type, _compressed, default, forced, name?,
+  header?}`.
+- `ProtocolStatus {dht, lsd, pex, nat, forwarding, persisting, streaming}`.
+- Stream URLs: `http://127.0.0.1:{streamPort}/stream/{token}/{hash}/{id}/{file}` or
+  `/attachment/{token}/{hash}/{id}/{att}/{file}`.
 
-## 4. Acceptance criteria
+Client settings semantics: `torrentDht == true` means "disable DHT" in legacy UI
+semantics, but DHT is unconditionally disabled in the session now; `torrentPex`
+compatibility flag is stored/reported but librqbit PEX is not disabled through a
+public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
+`torrentStreamedDownload=true`, `torrentSpeed=40`, `connectionBudget=500`,
+`maxConns=50`, `torrentPort=0`, `dhtPort=0`, `torrentPersist=false`, `nzbPort=119`,
+`nzbPoolSize=5`, `remoteAccess="off"`.
 
-- `cargo test` passes in `anesa-core` on the host and `cargo check --features sidecar`
-  builds the sidecar.
-- `anesa-core --features jni` compiles for Android ABIs (verified with NDK or CI).
-- Android debug APK builds with `libanesa_core.so` packaged and an `AnesaTorrentService`
-  registered; running a search → add torrent → select video opens a loopback
-  `http://127.0.0.1:<port>/stream/...` URL in ExoPlayer with seeking (HTTP Range),
-  embedded subtitles render over the native surface, and the dedicated player overlay
-  handles play/pause/seek.
-- Desktop Electron starts the sidecar, performs the same flow, and plays the stream in
-  the dedicated torrent player overlay (video.js iframe); sidecar exits when Electron
-  quits.
-- The torrent UI is fully navigable with remote/TV keys, mouse and touch, with menu
-  actions for secondary operations and Back unwinding Files/Details/player before
-  closing.
-- DoH, settings persistence, download directory, speed limits, webseed registration,
-  library persistence and subtitle event delivery behave as in Anesa.
-- No regression to non-torrent AnimeTV sources; sidecar/core failures degrade cleanly.
-- Combined distribution carries BUSL-1.1 licensing for `anesa-core` plus the existing
-  Apache-2.0 AnimeTV notices.
+## 7. Packaging and CI
 
-## 5. Risks and mitigations
+- Electron runtime upgraded to `>=45.8.2` (currently `^45.8.2`); `npm audit` and
+  `npm audit --omit=dev` both report 0 vulnerabilities with local overrides:
+  - `vendor/plist-compat` (aliased over `plist-core: npm:plist@6.0.1`) exposes plist
+    6 named exports plus a default export used by Electron packaging tools;
+  - `vendor/image-size-compat` (aliased over `image-size-core: npm:image-size@2.4.0`)
+    exposes the legacy callback API used by `appdmg`.
+- `package.json` `pack-*` scripts add `--ignore=^/vendor` (and already ignore
+  `anesa-core`, `tools`, Android sources, docs, etc.), unpack `electron/bin` for the
+  sidecar, and keep production runtime deps minimal (`fs-plus`, `yargs` for Windows
+  Squirrel scripts). `package-lock.json` pins the resolved override graph.
+- Workflows:
+  - `nightly-build.yml`: push path filters cover `anesa-core/**`,
+    `app/build.gradle`, Android manifest/java/res, view assets, `electron/**`,
+    `package.json`, `package-lock.json`, `vendor/**`, and the workflow file. Jobs:
+    Rust unit + sidecar tests + JNI compile check; desktop matrix builds sidecar and
+    installers; Android release build with Rust targets + cargo-ndk + signing
+    secrets; release drafting on `Release:`/tag messages.
+  - `windows-build.yml`: push/PR filters cover the same paths; x64/arm64 jobs run
+    Rust tests, build sidecar for the target triple, package with electron-packager,
+    verify the unpacked sidecar path, create portable zip and upload artifacts.
+
+## 8. Verification status
+
+Completed locally:
+
+- Rust: `cargo test --lib` (69 passed, 3 ignored), sidecar integration test (1
+  passed), `cargo check --all-targets`, `cargo check --features jni --lib`.
+- Electron 45.8.2 smoke under Xvfb: UI boots at `https://1.1.1.1/__view/main.html`,
+  sidecar starts/streams port, local fonts load, `_JSAPI` allowlist rejects unknown
+  methods, permission permission checks are denied, `window.open` returns null,
+  `/__torrentstream/` rejects bad routes/targets/queries with 404, player iframe
+  loads and reports messages with origin `https://1.1.1.1`, config/data dirs `0700`.
+- Node packaging audit: `npm ci` succeeds, `npm audit` / `npm audit --omit=dev`
+  report 0 vulnerabilities; plist/image-size compatibility and `electron-packager`
+  verified; Linux packaging run produces a working unpacked app (asar content
+  checked after the `--ignore=^/vendor` update).
+- Android: Java classes compile with `javac -source 8 -target 8` against stub
+  Android/media3 classes; resource/Manifest XMLs parse successfully. No full Android
+  SDK/APK/device run is available in this environment.
+
+Remaining verification:
+
+- CI run of `nightly-build.yml` and `windows-build.yml` (Rust cross-targets, Android
+  Gradle/APK build, Windows/macOS packaging matrix).
+- Android APK install/playback smoke on device/emulator (ExoPlayer loopback
+  streaming, seeking, subtitles, background service).
+- Release signing requires repository secrets (`RELEASE_KEYSTORE`,
+  `RELEASE_PASSWORD`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
+  `RELEASE_KEY_PASSWORD`); no release has been signed here.
+- macOS DMG packaging requires the `appdmg` optional dependency on macOS; local
+  Linux environment cannot build/notarize DMG.
+
+## 9. Risks and mitigations
 
 | Risk | Mitigation |
 | --- | --- |
-| Android cross-compile of `librqbit`/rustls/ring/tokio | `cargo ndk` with NDK r27+, explicit Android target deps; CI job compiles small Rust for all ABIs early. |
-| 16 KB page size requirement (Android 15+) | Link with `-Wl,-z,max-page-size=16384`; verify with `llvm-readelf`/APK analyzer in CI. |
-| APK size increase from Rust engine | Release profile LTO/codegen-units=1/strip; limit to `arm64-v8a` release default with optional universal build. |
-| Background execution limits (Android 8+) | Foreground service with persistent notification while streaming/downloading; service stops when idle. |
-| Localhost cleartext / ExoPlayer headers | Manifest already allows cleartext; `AnimeView` skips Origin/Referer for loopback hosts; CORS `*` on stream server. |
-| WebView JS bridge blocking | All core calls are async via callback ids; no blocking calls on the WebView thread. |
-| Sidecar port/token exposure | Bind `127.0.0.1:0`, random 32-byte token required on every RPC/SSE request, strict CORS/no browser exposure. |
-| Toolchain not available locally | Rust host verification locally; Android/Electron build and packaging via updated CI workflows. |
-| License compatibility | BUSL-1.1 is accepted for combined distribution; `anesa-core/Cargo.toml` and `LICENSE` state BUSL-1.1; root NOTICE documents mixed licensing. |
+| Torrent peers/trackers reaching private/loopback networks | Loopback SOCKS5 egress filter + DoH-aware public resolver + P2P blocklist; UDP/non-HTTP trackers stripped; DHT/LSD off. |
+| Remote `.torrent` / discovery redirects to private hosts | Manual redirect loop with `validate_remote_fetch_url` on every hop, rustls client with redirects disabled, size caps. |
+| Renderer XSS / provider content hijack | Provider stack deleted; only bundled assets served; strict CSP; local fonts; no remote frames/scripts/styles; navigation locked to exact main URL. |
+| Electron IPC abuse from compromised renderer | Main-frame + sender + exact URL validation, method allowlist, sandboxed renderer, preload main-frame only, permissions/downloads/popups/webviews denied. |
+| Sidecar hijack / binary replacement | Loopback bind + random bearer token + constant-time auth + strict binary ownership/executable checks + 0700 config/data dirs + 1 MiB limits. |
+| Local web pages probing loopback stream server | Per-session token in path + no wildcard CORS + loopback-only bind; Electron proxy only exposes active validated stream route; Android ExoPlayer only accepts pinned stream port/path. |
+| Android WebView file/asset traversal | Interceptor serves only `GET/HEAD /__view/*` with normalized segments and APK asset root; everything else 404s. |
+| Sideloaded partial UI / legacy assets | Old assets deleted in this change; package scripts ignore dev/build directories; asar verified in packaging test. |
+| Toolchain/dependency supply chain | Electron upgraded to 45.8.2; lockfile-pinned `npm ci`; `npm audit` clean; local compatibility shims locked to exact npm packages; vendor excluded from packaged asar. |
+| Android API 22–23 cleartext fallback | Only loopback stream validation exists in native player; WebView origin is local served HTTPS and cannot navigate externally; network_security_config restricts API 24+ to loopback. |
 
-## 6. License
+## 10. License
 
-`anesa-core` is a derivative of Anesa and is licensed under BUSL-1.1. AnimeTV remains
-Apache-2.0 for its original code. The combined binary/distribution is shipped under
-BUSL-1.1 with the original Apache-2.0 notices preserved. This was explicitly accepted
-for the project; redistribution terms of BUSL-1.1 apply to the combined work.
-
-## 7. Implementation status
-
-Done:
-
-- `anesa-core`: Tauri-free crate, `Core` facade with JSON dispatch (including
-  effective `downloadDir` in `status`), event broadcast, subtitle streaming,
-  discovery search (with manual validated redirect following), sidecar binary and
-  JNI bridge (`tokio::sync::Mutex` for event polling).
-- Android shell: `AnesaCore` (safe native library load error handling, lock-free
-  `nativeCall`), `AnesaTorrentService`, `AnesaBridge` (bounded daemon thread pool
-  to avoid head-of-line blocking), `AnimeView` integration, manifest/ProGuard/Gradle
-  wiring.
-- Electron shell: sidecar manager (`anesa.js` cooldown-aware auto-restart on RPC,
-  SSE buffer reset on reconnect), `anesa-call` IPC, preload `anesaCall` /
-  `anesaOnEvent`, event forwarding and shutdown, `electron/build-sidecar.js`,
-  `package.json` (`build-sidecar`, `--ignore=^/anesa-core`,
-  `--asar.unpackDir=electron/bin`), `.gitignore`.
-- UI: `app/src/main/assets/view/torrent.js` and `torrent.css`, `#home_torrents`
-  header item and key/init hooks in `main.html` and `m.js`.
-- Licensing & CI: root `NOTICE` documenting BUSL-1.1 + Apache-2.0 combined
-  distribution; `.github/workflows/nightly-build.yml` updated for `main`/`master`,
-  Rust verification job, desktop sidecar build, and Android `cargo-ndk` setup.
-
-Remaining / follow-up:
-
-- Split desktop CI packaging by architecture so `arm64` builds compile a matching
-  `anesa-sidecar` binary instead of bundling the host-arch binary.
-- Run full Android APK build/device smoke test and Electron GUI runtime smoke test
-  (Play/Seek/Subtitles/Back/Menu/Retry/degraded mode).
-
-Verification:
-
-- Earlier host baseline (prior commit): `cargo test --lib` (55 passed, 3 ignored),
-  `cargo test --features sidecar`, `cargo check --features jni --lib`.
-- Current container audit: `rustc`, `cargo`, `node`, `npm`, `java`, `python3`, and
-  Android SDK/NDK are not installed locally, so the new edits could not be
-  re-compiled or runtime-tested here. Static review of all changed Rust, Java,
-  JS, HTML, CSS, JSON, and workflow files completed; re-run `verify_anesa_core`
-  and build jobs in CI.
+`anesa-core` is a derivative of Anesa and is licensed under BUSL-1.1
+(`anesa-core/LICENSE`). AnimeTV code remains Apache-2.0 (`LICENSE`). Combined
+distributions bundling `anesa-core` with AnimeTV are distributed under BUSL-1.1 with
+the original Apache-2.0 copyright and license notices preserved; see root `NOTICE`.

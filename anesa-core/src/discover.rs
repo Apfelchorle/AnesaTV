@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::security::validate_remote_fetch_url;
+use crate::torrent::sanitize;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -35,23 +36,12 @@ pub struct DiscoveryResult {
     pub published: Option<String>,
 }
 
-const PUBLIC_TRACKERS: &[&str] = &[
-    "http://nyaa.tracker.wf:7777/announce",
-    "udp://tracker.opentrackr.org:1337/announce",
-    "udp://open.stealth.si:80/announce",
-    "udp://exodus.desync.com:6969/announce",
-];
-
 fn build_magnet(hash: &str, title: &str) -> String {
-    let mut magnet = format!("magnet:?xt=urn:btih:{hash}");
+    let mut magnet = sanitize::magnet_from_hash(hash)
+        .unwrap_or_else(|_| format!("magnet:?xt=urn:btih:{hash}"));
     let encoded = url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>();
     if !encoded.is_empty() {
         magnet.push_str("&dn=");
-        magnet.push_str(&encoded);
-    }
-    for tracker in PUBLIC_TRACKERS {
-        let encoded = url::form_urlencoded::byte_serialize(tracker.as_bytes()).collect::<String>();
-        magnet.push_str("&tr=");
         magnet.push_str(&encoded);
     }
     magnet
@@ -378,7 +368,7 @@ pub fn parse_animetosho_html(html: &str, limit: usize) -> Result<Vec<DiscoveryRe
             continue;
         }
 
-        let magnet = re
+        let raw_magnet = re
             .magnet
             .captures(block)
             .map(|caps| decode_html_entities(&caps[1]));
@@ -386,10 +376,15 @@ pub fn parse_animetosho_html(html: &str, limit: usize) -> Result<Vec<DiscoveryRe
             .torrent
             .captures(block)
             .map(|caps| decode_html_entities(&caps[1]));
-        let info_hash = magnet
+        let info_hash = raw_magnet
             .as_deref()
             .and_then(|m| re.info_hash.captures(m))
             .map(|caps| caps[1].to_ascii_lowercase());
+        // Keep discovery results consistent with the backend sanitizer:
+        // HTTP(S)-only trackers, no unknown parameters.
+        let magnet = raw_magnet
+            .as_deref()
+            .and_then(|raw| sanitize::sanitize_magnet(raw).ok());
 
         let size = re
             .size

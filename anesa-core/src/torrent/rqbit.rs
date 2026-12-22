@@ -26,19 +26,20 @@ use librqbit::api::TorrentIdOrHash;
 use librqbit::http_api_types::PeerStatsFilter;
 use librqbit::limits::LimitsConfig;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Session,
-    SessionOptions, TorrentStats,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerOptions,
+    Session, SessionOptions, TorrentStats,
 };
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
-use crate::net::nat::{self, NatState};
+use crate::net::egress::FilteringSocksProxy;
+use crate::net::nat::NatState;
 use crate::net::NetHandle;
 
 use super::library::{LibraryStore, TorrentCache};
-use super::scrape;
+use super::{sanitize, scrape};
 use super::source::{HttpSource, SeekableStream, SourceReader, SourceRegistry};
 use super::stream_server;
 use super::{
@@ -188,6 +189,9 @@ pub struct RqbitBackend {
     streaming_hashes: RwLock<HashSet<String>>,
     /// Shared DoH-aware HTTP clients for tracker scrape.
     net: NetHandle,
+    /// Loopback SOCKS5 egress filter wired into the librqbit session. Kept
+    /// alive for the lifetime of the backend; dropping it stops the proxy.
+    _egress_proxy: FilteringSocksProxy,
     /// Latest NAT-PMP/UPnP mapping state.
     nat_state: NatState,
     /// Serialize reachability probes; each one binds a public test port.
@@ -744,8 +748,19 @@ impl TorrentBackend for RqbitBackend {
         };
 
         let add = match source {
-            TorrentSource::Url(url) => AddTorrent::from_url(url),
-            TorrentSource::Bytes(bytes) => AddTorrent::from_bytes(bytes),
+            TorrentSource::Url(url) => {
+                if !url.starts_with("magnet:?") {
+                    return Err("Unsupported torrent identifier; only magnet links are accepted".into());
+                }
+                // Strip UDP/DHT trackers and unknown parameters before
+                // librqbit sees the URI.
+                AddTorrent::from_url(sanitize::sanitize_magnet(&url)?)
+            }
+            TorrentSource::Bytes(bytes) => {
+                // Rewrite announce/announce-list to HTTP(S)-only trackers
+                // while copying `info` verbatim so the infohash is unchanged.
+                AddTorrent::from_bytes(sanitize::sanitize_torrent_bytes(&bytes)?)
+            }
         };
 
         let response =
@@ -989,9 +1004,8 @@ impl TorrentBackend for RqbitBackend {
             .any(|candidate| candidate.eq_ignore_ascii_case(hash));
         Ok(ProtocolStatus {
             dht: self.session.get_dht().is_some(),
-            // librqbit starts an LSD server for every session and does not
-            // expose an enable/disable switch. Private torrents do not use it.
-            lsd: !is_private,
+            // Local service discovery is disabled in the session options.
+            lsd: false,
             // librqbit enables PEX for non-private torrents unconditionally;
             // there is no public option to disable it. Report the truth
             // instead of mirroring the (currently ineffective) setting.
@@ -1062,6 +1076,9 @@ impl TorrentBackend for RqbitBackend {
                 continue;
             }
             let Some(bytes) = self.cache.read(hash) else {
+                continue;
+            };
+            let Ok(bytes) = sanitize::sanitize_torrent_bytes(&bytes) else {
                 continue;
             };
             let opts = AddTorrentOptions {
@@ -1434,22 +1451,46 @@ pub async fn start_rqbit(
     tokio::fs::create_dir_all(&download_dir)
         .await
         .map_err(|e| format!("Failed to create download directory: {e}"))?;
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| format!("Failed to create torrent cache directory: {e}"))?;
+    let cache_dir = tokio::fs::canonicalize(&cache_dir)
+        .await
+        .map_err(|e| format!("Failed to resolve torrent cache directory: {e}"))?;
 
-    let dht = if settings.torrent_dht {
-        None
-    } else {
-        Some(DhtSessionConfig {
-            port: if settings.dht_port == 0 {
-                None
-            } else {
-                Some(settings.dht_port)
-            },
-            ..Default::default()
-        })
-    };
+    // Defense-in-depth peer blocklist for librqbit (in addition to the SOCKS5
+    // egress filter). Written locally, so no network fetch can substitute it.
+    let blocklist_path = cache_dir.join("p2p-blocklist.txt");
+    let mut blocklist = String::new();
+    {
+        use std::fmt::Write as _;
+        for (index, (start, end)) in
+            crate::security::P2P_BLOCKLIST_RANGES.iter().enumerate()
+        {
+            let _ = writeln!(blocklist, "range{index}:{start}-{end}");
+        }
+    }
+    tokio::fs::write(&blocklist_path, blocklist)
+        .await
+        .map_err(|e| format!("Failed to write P2P blocklist: {e}"))?;
+    let blocklist_url = url::Url::from_file_path(&blocklist_path)
+        .map_err(|_| "Failed to build P2P blocklist URL".to_string())?
+        .to_string();
+
+    // Every tracker request and outgoing peer connection goes through this
+    // loopback SOCKS5 proxy, which resolves/throttles destinations and rejects
+    // any non-public IP. DHT and LSD are disabled entirely because they use
+    // UDP/multicast paths outside the proxy.
+    let egress_proxy = FilteringSocksProxy::start(net.clone()).await?;
 
     let opts = SessionOptions {
-        dht,
+        dht: None,
+        disable_local_service_discovery: true,
+        connect: Some(ConnectionOptions {
+            proxy_url: Some(egress_proxy.url()),
+            ..Default::default()
+        }),
+        blocklist_url: Some(blocklist_url),
         persistence: None,
         ratelimits: LimitsConfig {
             download_bps: download_limit(&settings),
@@ -1471,9 +1512,6 @@ pub async fn start_rqbit(
         .map_err(|e| format!("Failed to start torrent session: {e}"))?;
 
     let nat_state = NatState::default();
-    if let Some(listen) = session.listen_addr() {
-        nat::spawn_keepalive(nat_state.clone(), listen.port());
-    }
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -1501,6 +1539,7 @@ pub async fn start_rqbit(
         foreground_hash: RwLock::new(None),
         streaming_hashes: RwLock::new(HashSet::new()),
         net,
+        _egress_proxy: egress_proxy,
         nat_state,
         probe_lock: tokio::sync::Mutex::new(()),
     });
