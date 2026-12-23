@@ -18,7 +18,7 @@ required-features = ["sidecar"]
 [features]
 default = []
 sidecar = []
-jni = ["dep:jni"]
+jni = ["dep:jni", "dep:jni22", "dep:rustls-platform-verifier"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -48,6 +48,8 @@ igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"
 quick-xml = "0.41"
 regex = "1"
 jni = { version = "0.21", optional = true }
+jni22 = { package = "jni", version = "0.22", optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

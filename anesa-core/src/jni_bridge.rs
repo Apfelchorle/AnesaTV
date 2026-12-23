@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use jni::objects::{JClass, JString};
+use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jlong, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
@@ -189,6 +189,48 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeI
         .unwrap_or_else(|error| error.into_inner())
         .insert(handle, native);
     handle as jlong
+}
+
+/// Compile-time check for the jni 0.22 API used by `nativeInitTls` (the
+/// Android call itself is cfg-gated).
+#[allow(dead_code)]
+fn jni22_bridge_compile_check(
+    raw_env: *mut jni22::sys::JNIEnv,
+    raw_context: jni22::sys::jobject,
+) {
+    let mut unowned = unsafe { jni22::EnvUnowned::from_raw(raw_env) };
+    let _ = unowned.with_env_no_catch(|env| -> Result<(), jni22::errors::Error> {
+        let _context = unsafe { jni22::objects::JObject::from_raw(env, raw_context) };
+        Ok(())
+    });
+}
+
+/// `static native void nativeInitTls(Context context)`
+///
+/// Android's rustls platform verifier needs the JVM and a `Context` before
+/// any rustls client (including librqbit's tracker client) can verify a
+/// certificate. The Kotlin component is supplied by the
+/// `org.rustls:rustls-platform-verifier` Gradle dependency.
+#[no_mangle]
+pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeInitTls(
+    env: JNIEnv,
+    _class: JClass,
+    context: JObject,
+) {
+    #[cfg(target_os = "android")]
+    {
+        let raw_env = env.get_raw() as *mut jni22::sys::JNIEnv;
+        let raw_context = context.into_raw() as jni22::sys::jobject;
+        let mut unowned = unsafe { jni22::EnvUnowned::from_raw(raw_env) };
+        let _ = unowned.with_env(|env| {
+            let context = unsafe { jni22::objects::JObject::from_raw(env, raw_context) };
+            rustls_platform_verifier::android::init_with_env(env, context)
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&env, &context);
+    }
 }
 
 /// `static native String nativeCall(long handle, String method, String paramsJson)`

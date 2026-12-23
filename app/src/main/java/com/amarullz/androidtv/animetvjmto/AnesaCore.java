@@ -40,6 +40,7 @@ public final class AnesaCore {
   private static Thread eventThread = null;
   private static volatile EventListener eventListener = null;
 
+  private static native void nativeInitTls(Context context);
   private static native long nativeInit(
       String configDir, String dataDir, String downloadDir, String doh);
   private static native String nativeCall(long handle, String method, String paramsJson);
@@ -89,6 +90,14 @@ public final class AnesaCore {
     }
     if (!downloadDir.exists() && !downloadDir.mkdirs()) {
       throw new IllegalStateException("Cannot create download directory: " + downloadDir);
+    }
+
+    try {
+      // rustls' Android platform verifier needs the JVM and a Context before
+      // the first HTTPS request (including librqbit's tracker client).
+      nativeInitTls(app);
+    } catch (Throwable t) {
+      Log.w(TAG, "TLS verifier initialization failed", t);
     }
 
     long newHandle = nativeInit(
