@@ -9524,6 +9524,79 @@ const pb={
     },ms);
   },
 
+  torrent_play_file:function(){
+    var playUrl=pb.data.stream_file_url;
+    if (_ISELECTRON && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(playUrl)){
+      playUrl=location.origin+'/__torrentstream/?url='+encodeURIComponent(playUrl);
+    }
+    pb.init_video_mp4upload(playUrl);
+    if (pb.data.torrent_media){
+      pb.aniskip_load();
+    }
+  },
+  play_torrent_file:function(file, media, episode){
+    if (!file || !file.url){
+      _API.showToast("Missing stream URL");
+      return;
+    }
+    var m=media||{};
+    var epnum=toInt(episode)||1;
+    var eps=m.episodeCount?toInt(m.episodeCount):1;
+    if (eps<1) eps=1;
+    if (epnum>eps) epnum=eps;
+    var title=file.name||'Torrent Video';
+    var url=torrent_source.prefix+(m.id||0)+'#'+epnum;
+    var data={
+      idMal:m.idMal||0,
+      title:title,
+      title_jp:title,
+      synopsis:'',
+      genres:[],
+      genre:'',
+      quality:null,
+      banner:m.bannerImage||null,
+      rating:'',
+      ttid:m.id||0,
+      url:url,
+      poster:m.coverImage?$img($aimg(m.coverImage)):'/__view/noimg.jpg',
+      status:false,
+      epavail:eps,
+      epdub:0,
+      type:m.format||'TV',
+      info:{
+        type:{val:'_'+(m.format||'TV'),name:(m.format||'TV')},
+        rating:'',
+        quality:null
+      },
+      ep:[],
+      epactive:epnum-1,
+      servers:{
+        dub:[],
+        sub:[pb.serverobj('Torrent',0)],
+        softsub:[pb.serverobj('Torrent',0)]
+      },
+      streamtype:'sub',
+      stream_url:{hard:'torrent',soft:'torrent',dub:''},
+      skip:[[0,0],[0,0]],
+      source_type:'torrent_file',
+      stream_file_url:file.url,
+      torrent_media:m.id?m:null
+    };
+    for (var i=1;i<=eps;i++){
+      data.ep.push({
+        ep:i,
+        url:torrent_source.prefix+(m.id||0)+'#'+i,
+        active:(i==epnum),
+        filler:false,
+        title:'Episode '+i,
+        streams:[{provider:'torrent',id:i}],
+        svs:{torrent:i}
+      });
+    }
+    /* Reuse pb.open's preloaded-data path so the original player UI is used. */
+    pb.preload_episode={u:url,d:data};
+    pb.open(url,(m.id||0));
+  },
   torrent_load_video:function(){
     pb.pb_track_pos.innerHTML='SEARCHING TORRENT';
     var episode=1;
@@ -9568,6 +9641,10 @@ const pb={
       pb.pb_track_pos.innerHTML='LOADING SERVER';
       pb.pb_track_dur.innerHTML='';
 
+      if (pb.data.source_type=='torrent_file'){
+        pb.torrent_play_file();
+        return;
+      }
       if (pb.data.source_type=='torrent'){
         pb.torrent_load_video();
         return;

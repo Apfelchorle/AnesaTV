@@ -6,6 +6,7 @@
 //! Events are drained through `nativePollEvent` by a dedicated Java thread.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -53,6 +54,16 @@ fn new_jstring(env: &mut JNIEnv, value: &str) -> jstring {
 
 fn error_envelope(error: impl Into<String>) -> String {
     json!({ "ok": false, "error": error.into() }).to_string()
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_string()
+    }
 }
 
 fn success_envelope(value: Value) -> String {
@@ -149,11 +160,19 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeI
         download_dir: download_dir.into(),
         doh,
     };
-    let core = match runtime.block_on(Core::start(config)) {
-        Ok(core) => core,
-        Err(error) => {
+    let started = catch_unwind(AssertUnwindSafe(|| runtime.block_on(Core::start(config))));
+    let core = match started {
+        Ok(Ok(core)) => core,
+        Ok(Err(error)) => {
             runtime.shutdown_background();
             throw(&mut env, &format!("Failed to start core: {error}"));
+            return 0;
+        }
+        Err(payload) => {
+            let message = panic_message(payload);
+            log::error!("Core startup panicked: {message}");
+            runtime.shutdown_background();
+            throw(&mut env, &format!("Torrent core error: {message}"));
             return 0;
         }
     };
@@ -208,10 +227,17 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeC
         }
     };
 
-    let result = native.runtime.block_on(native.core.dispatch(&method, params));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        native.runtime.block_on(native.core.dispatch(&method, params))
+    }));
     let envelope = match result {
-        Ok(value) => success_envelope(value),
-        Err(error) => error_envelope(error),
+        Ok(Ok(value)) => success_envelope(value),
+        Ok(Err(error)) => error_envelope(error),
+        Err(payload) => {
+            let message = panic_message(payload);
+            log::error!("Core panicked during {method}: {message}");
+            error_envelope(format!("Torrent core error: {message}"))
+        }
     };
     new_jstring(&mut env, &envelope)
 }
@@ -235,21 +261,27 @@ pub extern "system" fn Java_com_amarullz_androidtv_animetvjmto_AnesaCore_nativeP
         return std::ptr::null_mut();
     }
 
-    let event = native.runtime.block_on(async {
-        let mut receiver = native.events.lock().await;
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return None;
+    let event = catch_unwind(AssertUnwindSafe(|| {
+        native.runtime.block_on(async {
+            let mut receiver = native.events.lock().await;
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return None;
+                }
+                match tokio::time::timeout(remaining, receiver.recv()).await {
+                    Ok(Ok(event)) => return serde_json::to_string(&event).ok(),
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(broadcast::error::RecvError::Closed)) => return None,
+                    Err(_) => return None,
+                }
             }
-            match tokio::time::timeout(remaining, receiver.recv()).await {
-                Ok(Ok(event)) => return serde_json::to_string(&event).ok(),
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-                Ok(Err(broadcast::error::RecvError::Closed)) => return None,
-                Err(_) => return None,
-            }
-        }
+        })
+    }))
+    .unwrap_or_else(|payload| {
+        log::error!("Core event poll panicked: {}", panic_message(payload));
+        None
     });
 
     match event {

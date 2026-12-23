@@ -2007,7 +2007,9 @@
       var labels = results.map(releaseLabel);
       if (typeof listOrder !== "undefined" && listOrder && listOrder.showList) {
         listOrder.showList("Select Release", labels, 0, function (selected) {
-          resolve(selected == null ? null : results[selected]);
+          var value = selected == null ? null : results[selected];
+          /* Let the picker finish closing before starting playback. */
+          setTimeout(function () { resolve(value); }, 0);
         }, true, "", true);
       } else {
         resolve(results[0]);
@@ -2161,10 +2163,10 @@
 
   function openResolvedPlayer(resolved) {
     if (!resolved) return null;
-    openPlayer(resolved.file);
     player.media = resolved.media;
     player.episode = resolved.episode;
     player.matchCandidates = resolved.candidates || [];
+    openPlayer(resolved.file, resolved.media, resolved.episode);
     if (dom.playerSourcesBtn) {
       dom.playerSourcesBtn.style.display =
         player.matchCandidates.length > 1 ? "" : "none";
@@ -2248,10 +2250,26 @@
     if (range) seekToMs(range.end + 500);
   }
 
-  function openPlayer(file) {
+  function openPlayer(file, media, episode) {
     if (!file || !file.url) {
       toast("Missing stream URL");
       return;
+    }
+    player.media = media || null;
+    player.episode = Number(episode) || 0;
+    /* Prefer the original AnimeTV player for every torrent file. */
+    if (typeof pb !== "undefined" && pb && typeof pb.play_torrent_file === "function") {
+      var media = player.media;
+      var episode = player.episode;
+      try {
+        if (state.open) close();
+      } catch (e) {}
+      try {
+        pb.play_torrent_file(file, media, episode);
+        return;
+      } catch (err) {
+        toast("Falling back to internal player: " + normalizeError(err));
+      }
     }
     stopActivePolling();
 
@@ -2272,8 +2290,6 @@
     player.selectedTrack = null;
     player.lastSubText = "";
     player.lastSubAlign = "";
-    player.media = null;
-    player.episode = 0;
     player.matchCandidates = [];
     player.skipRanges = [];
     player.lastSkipLabel = null;
