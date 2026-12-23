@@ -56,6 +56,7 @@ const ALLOWED_ANESA_METHODS = [
   "set_download_dir",
   "add_torrent",
   "discover_search",
+  "discover_match",
   "torrent_active",
   "torrent_library",
   "torrent_cached",

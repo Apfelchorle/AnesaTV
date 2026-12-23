@@ -19,6 +19,7 @@ use url::Url;
 
 use crate::discover;
 use crate::events::EVENT_TORRENT_SUBTITLE;
+use crate::matching::{self, MatchQuery};
 use crate::net::NetState;
 use crate::security::{
     validate_download_dir, validate_infohash, validate_proxy_fetch_url,
@@ -411,6 +412,43 @@ impl Core {
                 let results = discover::search(&clients.proxy, &source, &query, limit).await?;
                 to_json(results)
             }
+            "discover_match" => {
+                let titles = str_list(&params, &["titles"], true)?;
+                if titles.is_empty() || !titles.iter().any(|title| title.trim().len() >= 3) {
+                    return Err("No usable titles".into());
+                }
+                if titles.len() > MAX_MATCH_TITLES {
+                    return Err("Too many titles".into());
+                }
+                if titles.iter().any(|title| title.len() > MAX_MATCH_TITLE_LEN) {
+                    return Err("Title is too long".into());
+                }
+                let episode = opt_u32(&params, &["episode"])?.unwrap_or(1);
+                let episode_count =
+                    opt_u32(&params, &["episode_count", "episodeCount"])?.unwrap_or(0);
+                let year = opt_u32(&params, &["year"])?.unwrap_or(0);
+                let quality = opt_u32(&params, &["quality"])?.unwrap_or(0);
+                if ![0, 360, 480, 720, 1080, 2160].contains(&quality) {
+                    return Err("Invalid quality".into());
+                }
+                let format = opt_str(&params, &["format"])?.unwrap_or_default();
+                let limit = opt_usize(&params, &["limit"])?.unwrap_or(10).clamp(1, 30);
+                let clients = self.net.clients();
+                let results = matching::search(
+                    &clients.proxy,
+                    &MatchQuery {
+                        titles,
+                        episode,
+                        episode_count,
+                        year,
+                        format,
+                        quality,
+                        limit,
+                    },
+                )
+                .await?;
+                to_json(results)
+            }
             "proxy_fetch" => {
                 let raw_url = req_str(&params, &["url"])?;
                 let url = validate_proxy_fetch_url(&raw_url)?;
@@ -481,6 +519,10 @@ fn emit_subtitle_cue(
         payload,
     });
 }
+
+/// Torrent matching input bounds.
+const MAX_MATCH_TITLES: usize = 12;
+const MAX_MATCH_TITLE_LEN: usize = 200;
 
 /// Renderer metadata/image proxy limits.
 const MAX_PROXY_REQUEST_BODY: usize = 1024 * 1024;
@@ -761,6 +803,15 @@ fn req_usize(params: &Value, names: &[&str]) -> Result<usize, String> {
     opt_usize(params, names)?.ok_or_else(|| format!("Missing {}", names[0]))
 }
 
+fn opt_u32(params: &Value, names: &[&str]) -> Result<Option<u32>, String> {
+    match opt_u64(params, names)? {
+        None => Ok(None),
+        Some(value) => u32::try_from(value)
+            .map(Some)
+            .map_err(|_| format!("Invalid {}", names[0])),
+    }
+}
+
 fn opt_bool(params: &Value, names: &[&str]) -> Result<Option<bool>, String> {
     match field(params, names) {
         None | Some(Value::Null) => Ok(None),
@@ -874,6 +925,23 @@ mod tests {
                 .await
                 .is_err()
         );
+        // discover_match rejects incomplete/invalid queries before searching.
+        assert!(core.dispatch("discover_match", json!({})).await.is_err());
+        assert!(core
+            .dispatch("discover_match", json!({ "titles": [] }))
+            .await
+            .is_err());
+        assert!(core
+            .dispatch("discover_match", json!({ "titles": ["x"] }))
+            .await
+            .is_err());
+        assert!(core
+            .dispatch(
+                "discover_match",
+                json!({ "titles": ["Frieren"], "quality": 123 })
+            )
+            .await
+            .is_err());
         // proxy_fetch rejects bad targets/methods before any network access.
         assert!(core
             .dispatch("proxy_fetch", json!({ "url": "http://graphql.anilist.co/" }))

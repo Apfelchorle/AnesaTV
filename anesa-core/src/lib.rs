@@ -14,6 +14,7 @@ mod macros;
 pub mod core;
 pub mod discover;
 pub mod events;
+pub mod matching;
 #[cfg(feature = "jni")]
 pub mod jni_bridge;
 pub mod net;
