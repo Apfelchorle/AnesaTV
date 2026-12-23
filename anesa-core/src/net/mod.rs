@@ -19,6 +19,9 @@ pub mod probe;
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+
+use base64::Engine as _;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -97,23 +100,27 @@ impl HttpClients {
     pub(crate) fn build(doh: Option<&str>) -> Result<Self, String> {
         let resolver = build_resolver(doh)?;
 
-        let proxy = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            // Redirects are followed manually so every hop is revalidated.
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("AnimeTV/anesa-core/", env!("CARGO_PKG_VERSION")))
-            .dns_resolver(resolver.clone())
-            .build()
-            .map_err(|error| format!("Failed to build proxy HTTP client: {error}"))?;
+        let proxy = configure_tls(
+            Client::builder()
+                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(10))
+                // Redirects are followed manually so every hop is revalidated.
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("AnimeTV/anesa-core/", env!("CARGO_PKG_VERSION")))
+                .dns_resolver(resolver.clone()),
+        )
+        .build()
+        .map_err(|error| format!("Failed to build proxy HTTP client: {error}"))?;
 
-        let updater = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent("anesa-updater")
-            .dns_resolver(resolver.clone())
-            .build()
-            .map_err(|error| format!("Failed to build updater HTTP client: {error}"))?;
+        let updater = configure_tls(
+            Client::builder()
+                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(10))
+                .user_agent("anesa-updater")
+                .dns_resolver(resolver.clone()),
+        )
+        .build()
+        .map_err(|error| format!("Failed to build updater HTTP client: {error}"))?;
 
         Ok(Self {
             proxy,
@@ -152,6 +159,95 @@ impl HttpClients {
         }
         Ok(resolved)
     }
+}
+
+/// Apply an explicit TLS configuration on Android.
+///
+/// `reqwest`'s rustls backend uses `rustls-platform-verifier`, which on Android
+/// requires a Kotlin/JNI component initialized with the app's `Context`. The
+/// core has neither, and verification would panic (aborting the process), so
+/// build a rustls config from Android's system CA store instead. Every other
+/// platform keeps the platform verifier.
+fn configure_tls(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    #[cfg(target_os = "android")]
+    {
+        /* Android keeps system CAs here; newer releases use the Conscrypt APEX. */
+        builder.use_preconfigured_tls(system_tls_config(&[
+            Path::new("/apex/com.android.conscrypt/cacerts"),
+            Path::new("/system/etc/security/cacerts"),
+        ]))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        builder
+    }
+}
+
+/// Build a rustls config from the PEM CA files stored in `ca_dirs`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn system_tls_config(ca_dirs: &[&Path]) -> rustls::ClientConfig {
+    use rustls::pki_types::CertificateDer;
+
+    let mut roots = rustls::RootCertStore::empty();
+    for dir in ca_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(data) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            for der in parse_pem_certificates(&data) {
+                let _ = roots.add(CertificateDer::from(der));
+            }
+        }
+    }
+    if roots.is_empty() {
+        log::warn!("No system CA certificates were found");
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("rustls default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+/// Extract DER certificates from PEM blocks, tolerating the text headers
+/// Android stores alongside each certificate.
+fn parse_pem_certificates(data: &[u8]) -> Vec<Vec<u8>> {
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+
+    let mut certificates = Vec::new();
+    let mut rest = data;
+    while let Some(start) = find_subslice(rest, BEGIN) {
+        let after = &rest[start + BEGIN.len()..];
+        let Some(end) = find_subslice(after, END) else {
+            break;
+        };
+        let body: Vec<u8> = after[..end]
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(body) {
+            if !der.is_empty() {
+                certificates.push(der);
+            }
+        }
+        rest = &after[end + END.len()..];
+    }
+    certificates
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn build_resolver(doh: Option<&str>) -> Result<Arc<dyn Resolve>, String> {
@@ -360,6 +456,52 @@ mod tests {
         ] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip} should be allowed");
         }
+    }
+
+    #[test]
+    fn parses_android_pem_bundles() {
+        let first = base64::engine::general_purpose::STANDARD.encode(b"first");
+        let second = base64::engine::general_purpose::STANDARD.encode(b"second");
+        let data = format!(
+            "Alias name: test\nCertificate:\n-----BEGIN CERTIFICATE-----\n{first}\n\
+             -----END CERTIFICATE-----\ntrailing text\n\
+             -----BEGIN CERTIFICATE-----{second}-----END CERTIFICATE-----"
+        );
+        assert_eq!(
+            parse_pem_certificates(data.as_bytes()),
+            vec![b"first".to_vec(), b"second".to_vec()]
+        );
+        assert!(parse_pem_certificates(b"no certificates here").is_empty());
+        assert!(parse_pem_certificates(
+            b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----"
+        )
+        .is_empty());
+        assert!(parse_pem_certificates(b"-----BEGIN CERTIFICATE-----\ntruncated").is_empty());
+    }
+
+    #[test]
+    fn builds_tls_config_from_ca_directories() {
+        let dir = std::env::temp_dir().join(format!(
+            "anesa-ca-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ca.pem"),
+            b"header\n-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let _config = system_tls_config(&[dir.as_path(), Path::new("/does/not/exist")]);
+        /* The same preconfigured-TLS call used on Android must be accepted. */
+        reqwest::Client::builder()
+            .use_preconfigured_tls(_config)
+            .build()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

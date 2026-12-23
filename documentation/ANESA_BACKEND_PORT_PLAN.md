@@ -224,6 +224,11 @@ Files: `app/src/main/java/com/amarullz/androidtv/animetvjmto/`
     content access disabled, universal/file URL access disabled, save form data off,
     DOM storage/database off, geolocation off, mixed content never, cache
     `LOAD_NO_CACHE`, zoom off;
+  - Rust HTTPS on Android uses an explicit rustls config built from the system CA
+    store (`/apex/com.android.conscrypt/cacerts`, `/system/etc/security/cacerts`),
+    because `rustls-platform-verifier` needs a Kotlin/JNI component and `Context`
+    initialization that this app does not bundle; desktop keeps the platform
+    verifier;
   - native `ExoPlayer` with `LoopbackHttpDataSource`; `isAllowedVideoUrl` accepts
     only `http://127.0.0.1:<active streamPort>/stream/...` or `/attachment/...`
     with no userinfo/query/fragment, matching the active `AnesaBridge` stream port
@@ -475,11 +480,11 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
 
 Completed locally:
 
-- Restored UI integration: `cargo test --lib` (73 passed, 3 ignored),
+- Restored UI integration: `cargo test --lib` (75 passed, 3 ignored),
   `node --check` on `m.js`, `torrent.js`, login and Electron sources, and a
   `javac` parse of the Android sources (only missing-SDK symbols, no syntax
   errors; no Android SDK/Electron binary is installed here).
-- Rust: `cargo test --lib` (73 passed, 3 ignored), sidecar integration tests
+- Rust: `cargo test --lib` (75 passed, 3 ignored), sidecar integration tests
   (2 passed, including watched-stdin parent-death exit), `cargo check --all-targets`,
   `cargo check --features jni --lib`, and release sidecar build (`npm run build-sidecar`).
 - Rust dependency hardening: `librqbit` uses
