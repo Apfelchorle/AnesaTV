@@ -476,7 +476,7 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
     (arm64, SDK/NDK setup, no signing); desktop matrix builds sidecar and
     installers; Android release build with Rust targets + cargo-ndk + signing
     secrets; a `publish_release` job that collects the APK, Windows installer,
-    Linux deb/rpm and portable zips into the rolling draft `latest` release on
+    Linux deb and portable zips into the rolling draft `latest` release on
     `Release:`/dispatch (update payloads are not published).
   - `windows-build.yml`: push/PR filters cover the same paths; x64/arm64 jobs run
     Rust tests, build sidecar for the target triple, package with electron-packager,

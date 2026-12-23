@@ -17,8 +17,8 @@
         "pack-mac": "npm run update-version && electron-packager . animetv --overwrite --platform=darwin --arch=arm64 --no-prune --ignore=^/vendor --ignore=\"^/node_modules/(?!(?:ansi-regex|ansi-styles|async|balanced-match|brace-expansion|cliui|color-name|concat-map|emoji-regex|escalade|fs-plus|fs.realpath|get-caller-file|glob|inflight|inherits|is-fullwidth-code-point|minimatch|minimist|mkdirp|once|path-is-absolute|require-directory|rimraf|string-width|strip-ansi|underscore|underscore-plus|wrap-ansi|wrappy|y18n|yargs)(?:/|$))\" --out=electron/builds --asar.unpackDir=electron/bin --ignore=^/anesa-core --ignore=.gradle --ignore=.git --ignore=.idea --ignore=gradle --ignore=keystore --ignore=tools --ignore=.gitignore --ignore=.gitattributes --ignore=adbwsl.bat --ignore=CHANGELOGS.md --ignore=gradle* --ignore=local* --ignore=server* --ignore=settings* --ignore=README* --ignore=app/build --ignore=app/proguard-rules.pro --ignore=app/libs --ignore=app/src/main/java --ignore=app/src/main/res --ignore=app/src/main/AndroidManifest.xml --ignore=app/src/main/ic_launcher-playstore.png --icon=electron/animetv.icns",
         "pack-mac-x64": "npm run update-version && electron-packager . animetv --overwrite --platform=darwin --arch=x64 --no-prune --ignore=^/vendor --ignore=\"^/node_modules/(?!(?:ansi-regex|ansi-styles|async|balanced-match|brace-expansion|cliui|color-name|concat-map|emoji-regex|escalade|fs-plus|fs.realpath|get-caller-file|glob|inflight|inherits|is-fullwidth-code-point|minimatch|minimist|mkdirp|once|path-is-absolute|require-directory|rimraf|string-width|strip-ansi|underscore|underscore-plus|wrap-ansi|wrappy|y18n|yargs)(?:/|$))\" --out=electron/builds --asar.unpackDir=electron/bin --ignore=^/anesa-core --ignore=.gradle --ignore=.git --ignore=.idea --ignore=gradle --ignore=keystore --ignore=tools --ignore=.gitignore --ignore=.gitattributes --ignore=adbwsl.bat --ignore=CHANGELOGS.md --ignore=gradle* --ignore=local* --ignore=server* --ignore=settings* --ignore=README* --ignore=app/build --ignore=app/proguard-rules.pro --ignore=app/libs --ignore=app/src/main/java --ignore=app/src/main/res --ignore=app/src/main/AndroidManifest.xml --ignore=app/src/main/ic_launcher-playstore.png --icon=electron/animetv.icns",
         "build-win": "npm run pack-win && electron-installer-windows --src electron/builds/animetv-win32-x64 --config electron/win-config.json",
-        "build-linux": "npm run pack-linux && electron-installer-debian --src electron/builds/animetv-linux-x64 --arch amd64 --config electron/deb-config.json && electron-installer-redhat --src electron/builds/animetv-linux-x64 --arch x86_64 --config electron/deb-config.json",
-        "build-linux-arm64": "npm run pack-linux-arm64 && electron-installer-debian --src electron/builds/animetv-linux-arm64 --arch aarch64 --config electron/deb-config.json && electron-installer-redhat --src electron/builds/animetv-linux-arm64 --arch aarch64 --config electron/deb-config.json",
+        "build-linux": "npm run pack-linux && electron-installer-debian --src electron/builds/animetv-linux-x64 --arch amd64 --config electron/deb-config.json",
+        "build-linux-arm64": "npm run pack-linux-arm64 && electron-installer-debian --src electron/builds/animetv-linux-arm64 --arch aarch64 --config electron/deb-config.json",
         "build-mac": "npm run pack-mac && cd ./electron/builds/animetv-darwin-arm64/ && electron-installer-dmg animetv.app animetv-mac-arm64 && cd ../../../",
         "build-mac-x64": "npm run pack-mac-x64 && cd ./electron/builds/animetv-darwin-x64/ && electron-installer-dmg animetv.app animetv-mac-x64 && cd ../../../",
         "wsl-build-linux": "bash -c \"npm run build-linux && npm run build-linux-arm64\"",
@@ -42,8 +42,7 @@
         "image-size": "file:./vendor/image-size-compat"
     },
     "optionalDependencies": {
-        "electron-installer-debian": "^3.0.0",
-        "electron-installer-redhat": "^3.0.0"
+        "electron-installer-debian": "^3.0.0"
     },
     "dependencies": {
         "fs-plus": "^3.1.1",

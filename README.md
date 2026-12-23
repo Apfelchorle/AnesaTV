@@ -145,7 +145,7 @@ Platform packages (Linux example; see `package.json` for Windows/macOS):
 
 ```bash
 npm run pack-linux         # unpacked Linux x64 app
-npm run build-linux        # deb + rpm installers
+npm run build-linux        # deb installers
 ```
 
 The `pack-*` scripts do not build the sidecar themselves; run
