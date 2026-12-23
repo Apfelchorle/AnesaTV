@@ -85,8 +85,8 @@ document.addEventListener('keydown', function (e) {
 
 const login = {
     default_user:null,
-    ppic_base:'/__view/ppic/',
-    wallpaper_base:'/__view/wallpaper/',
+    ppic_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/ppic/',
+    wallpaper_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/wallpaper/',
     dynamic_wallpaper: 2,
     h: $('animetv'),
     users: [],

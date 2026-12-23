@@ -21,7 +21,8 @@ remain stubbed; there is no provider website scraping in the app.
   through the core proxy.
 - Episode playback resolves a matching release, selects the episode file and
   streams it while downloading; a release picker overrides the automatic choice.
-- Bundled profile pictures and wallpapers served from the app origin.
+- Profile pictures, wallpapers and an optional AniList account avatar, fetched
+  from the project repository through the metadata proxy.
 - Search public torrent indexes from the UI: Nyaa RSS and AnimeTosho.
 - Add magnet links, `.torrent` URLs or bare infohashes; browse files and stream
   videos directly over a local HTTP Range endpoint while downloading.
@@ -84,10 +85,11 @@ not be treated as an absolute guarantee.
   and provider pages are not loaded.
 - **Metadata proxy:** `/__proxy/` is same-origin and backed by the core's
   `proxy_fetch` RPC. It accepts https only, exact allowlisted hosts (AniList,
-  AniSkip, ani.zip, MyAnimeList and their cover-image CDNs, never the app or a
-  provider host), forwards only Accept/Content-Type/Authorization/MAL client
-  headers, caps request and response bodies, and revalidates every redirect hop
-  against both the host allowlist and the public-IP resolver.
+  AniSkip, ani.zip, MyAnimeList, their cover-image CDNs and the project's
+  `raw.githubusercontent.com` asset host, never the app or a provider host),
+  forwards only Accept/Content-Type/Authorization/MAL client headers, caps
+  request and response bodies, and revalidates every redirect hop against both
+  the host allowlist and the public-IP resolver.
 - **Android lockdown:** WebView file/content access, DOM storage, database,
   geolocation, popup windows and mixed content are disabled; form data is not saved.
   UI state is kept through the constrained `_JSAPI` bridge instead of DOM storage.

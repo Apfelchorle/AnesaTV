@@ -59,8 +59,7 @@
   z-index: 21000;
   display: none;
   flex-direction: column;
-  background: radial-gradient(circle at top right, rgba(102, 0, 136, 0.32), transparent 45%),
-              linear-gradient(180deg, #0b0610 0%, #030004 100%);
+  background: linear-gradient(180deg, rgba(8, 4, 12, 0.82), rgba(0, 0, 0, 0.95));
   color: #f3eff7;
   font-family: 'robotoc', sans-serif;
   overflow: hidden;
@@ -74,7 +73,7 @@
   align-items: center;
   gap: 1.2vw;
   padding: 1.2vw 2.4vw;
-  background: rgba(14, 7, 20, 0.92);
+  background: rgba(0, 0, 0, 0.55);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
 }

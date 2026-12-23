@@ -4547,6 +4547,70 @@ var torrent_source={
       t.url=url;
       cb(t);
     });
+  },
+  getView:function(url, f){
+    var uid=++_API.viewid;
+    var parsed=torrent_source.parseUrl(url);
+    torrent_source.media(parsed.id,function(d){
+      if (!d){
+        f({status:false}, uid);
+        return;
+      }
+      var episodes=torrent_source.episodeCount(d);
+      var epnum=parsed.ep>0?parsed.ep:1;
+      if (epnum>episodes) epnum=episodes;
+      var t=torrent_source.tooltip(d);
+      var o={
+        idMal:d.idMal,
+        title:t.title,
+        title_jp:t.title_jp,
+        synopsis:t.synopsis,
+        genres:(d.genres||[]).map(function(g){
+          return {name:g,val:(g+'').toLowerCase()};
+        }),
+        genre:t.genre,
+        quality:null,
+        banner:d.bannerImage||null,
+        rating:t.rating,
+        ttid:d.id,
+        url:url,
+        poster:t.poster,
+        status:false,
+        epavail:episodes,
+        epdub:0,
+        type:d.format||'TV',
+        info:{
+          type:{val:'_'+(d.format||'TV'),name:(d.format||'TV')},
+          rating:'',
+          quality:null
+        },
+        ep:[],
+        epactive:epnum-1,
+        servers:{
+          dub:[],
+          sub:[pb.serverobj('Torrent',0)],
+          softsub:[pb.serverobj('Torrent',0)]
+        },
+        streamtype:'sub',
+        stream_url:{hard:'torrent',soft:'torrent',dub:''},
+        skip:[[0,0],[0,0]],
+        source_type:'torrent',
+        torrent_media:torrent_source.matchMedia(d)
+      };
+      for (var i=1;i<=episodes;i++){
+        o.ep.push({
+          ep:i,
+          url:torrent_source.prefix+d.id+'#'+i,
+          active:(i==epnum),
+          filler:false,
+          title:'Episode '+i,
+          streams:[{provider:'torrent',id:i}],
+          svs:{torrent:i}
+        });
+      }
+      f(o, uid);
+    });
+    return uid;
   }
 };
 
@@ -4709,15 +4773,16 @@ const _API={
   
   html_class:'',
 
-  /* Bundled wallpapers/profile pictures are served from the app origin. */
-  wallpaper_base:'/__view/wallpaper/',
+  /* Wallpapers/profile pictures are fetched from the project repository
+     through the same-origin metadata proxy. */
+  wallpaper_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/wallpaper/',
   wallpaper_data:[],
   wallpaper_list:function(cb){
     if (_API.wallpaper_data.length>0){
       cb(_API.wallpaper_data.length);
       return;
     }
-    $a(_API.wallpaper_base+'wallpaper.json',function(v){
+    $ap(_API.wallpaper_base+'wallpaper.json',function(v){
       if (v.ok){
         try{
           var wd=JSON.parse(v.responseText);
@@ -4732,14 +4797,14 @@ const _API={
 
   rplustxt:"R+",
 
-  ppic_base:'/__view/ppic/',
+  ppic_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/ppic/',
   ppic_data:[],
   ppic_list:function(cb){
     if (_API.ppic_data.length>0){
       cb(_API.ppic_data.length);
       return;
     }
-    $a(_API.ppic_base+'ppic.json',function(v){
+    $ap(_API.ppic_base+'ppic.json',function(v){
       if (v.ok){
         try{
           var wd=JSON.parse(v.responseText);
@@ -4841,7 +4906,8 @@ const _API={
   },
 
   textPrompt:function(title,message,ispin,maxlen,dv,cb,nohtml){
-    if (_ISELECTRON){
+    if (cb){
+      /* Use the bundled in-UI input dialog on every platform. */
       listOrder.showInput(title,message,ispin,maxlen,dv,cb,nohtml);
       return;
     }
@@ -5437,6 +5503,9 @@ const _API={
 
   /* get anime player view data */
   getView:function(url, f){
+    if (url && torrent_source.isTorrentUrl(url)){
+      return torrent_source.getView(url,f);
+    }
     if (__SD3){
       return _API.getViewHi(url,f);
     }
@@ -9455,6 +9524,33 @@ const pb={
     },ms);
   },
 
+  torrent_load_video:function(){
+    pb.pb_track_pos.innerHTML='SEARCHING TORRENT';
+    var episode=1;
+    try{
+      episode=toInt(pb.data.ep[pb.data.epactive].ep)||1;
+    }catch(e){}
+    var media=pb.data.torrent_media;
+    if (!window.AnesaUI || typeof AnesaUI.resolveEpisode!=='function'){
+      pb.playback_error('PLAYBACK ERROR','Torrent UI is not available.');
+      return;
+    }
+    AnesaUI.resolveEpisode(media,episode).then(function(resolved){
+      if (!resolved || !resolved.file || !resolved.file.url){
+        pb.playback_error('PLAYBACK ERROR','No playable torrent file found.');
+        return;
+      }
+      var playUrl=resolved.file.url;
+      if (_ISELECTRON && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(playUrl)){
+        playUrl=location.origin+'/__torrentstream/?url='+encodeURIComponent(playUrl);
+      }
+      pb.init_video_mp4upload(playUrl);
+      pb.aniskip_load();
+    }).catch(function(err){
+      pb.playback_error('PLAYBACK ERROR',
+        "Loading torrent failed.\n"+(err&&err.message?err.message:'Unknown error'));
+    });
+  },
   init_video:function(){
     pb.pb_vid.innerHTML='';
     pb.vid=pb.vid_get_time_cb=pb.vid_cmd_cb=null;
@@ -9471,6 +9567,11 @@ const pb={
       pb.pb_track_ctl.className='loader';
       pb.pb_track_pos.innerHTML='LOADING SERVER';
       pb.pb_track_dur.innerHTML='';
+
+      if (pb.data.source_type=='torrent'){
+        pb.torrent_load_video();
+        return;
+      }
 
       if (__SD3){
         /* Get Servers - HIANIME */
@@ -10695,7 +10796,7 @@ const pb={
                     var have_active=false;
                     if (anilistRes!=null){
                       var vo={
-                        src:anilistRes,
+                        src:$imgnl(anilistRes,512),
                         title:"AniList Banner",
                         rsrc:anilistRes
                       };
@@ -10707,7 +10808,7 @@ const pb={
                     }
                     for (var i=0;i<_API.wallpaper_data.length;i++){
                       var vo={
-                        src:_API.wallpaper_base+"thumbs/"+_API.wallpaper_data[i].src,
+                        src:$imgnl(_API.wallpaper_base+"thumbs/"+_API.wallpaper_data[i].src,512),
                         title:_API.wallpaper_data[i].title,
                         rsrc:_API.wallpaper_data[i].src
                       };
@@ -10948,6 +11049,16 @@ const pb={
       }
       else if (key=='anilistaccount'){
         _MAL.login(1);
+      }
+      else if (key=='anilistpfp'){
+        var pfpOn=!home.profiles.use_anilist_pfp();
+        home.profiles.set_anilist_pfp(pfpOn);
+        var pfpEl=home.settings.tools._s_alanilistpfp;
+        if (pfpEl){
+          var pfpC=pfpEl.firstElementChild;
+          pfpC.className='check';
+          pfpC.innerHTML=pfpOn?'check':'clear';
+        }
       }
       else if (key in pb.cfg_data){
         if (key=="server"){
@@ -14866,7 +14977,49 @@ const home={
     },
     users:[],
     me:null,
+    anilist_avatar:null,
+    use_anilist_pfp:function(){
+      try{
+        return _JSAPI.storeGet(_API.user_prefix+"use_anilist_pfp","0")=="1";
+      }catch(e){
+        return false;
+      }
+    },
+    set_anilist_pfp:function(on){
+      try{
+        _JSAPI.storeSet(_API.user_prefix+"use_anilist_pfp",on?"1":"0");
+      }catch(e){}
+      home.profiles.refresh_pfp();
+    },
+    apply_pfp:function(){
+      if (!home.sidebar.profile||!home.sidebar.profile._img){
+        return;
+      }
+      var img=home.sidebar.profile._img;
+      if (home.profiles.use_anilist_pfp()&&!home.profiles.anilist_avatar){
+        img.style.display='none';
+        return;
+      }
+      img.style.display='';
+      img.src=home.profiles.ppimg(_API.user_prefix);
+    },
+    refresh_pfp:function(){
+      if (!home.profiles.use_anilist_pfp()){
+        home.profiles.anilist_avatar=null;
+        home.profiles.apply_pfp();
+        return;
+      }
+      _MAL.getAvatar(true,function(url){
+        home.profiles.anilist_avatar=url||null;
+        home.profiles.apply_pfp();
+      });
+    },
     ppimgv:function(uid){
+      if (uid==_API.user_prefix
+          && home.profiles.use_anilist_pfp()
+          && home.profiles.anilist_avatar){
+        return home.profiles.anilist_avatar;
+      }
       var usr=home.profiles.find(uid,false);
       if (usr && usr.im){
         return usr.im;
@@ -14916,7 +15069,7 @@ const home={
                 var have_active=false;
                 if (res.anilist){
                   var vo={
-                    src:res.anilist,
+                    src:$imgnl(res.anilist,256),
                     title:"AniList Avatar",
                     rsrc:"-anilist"
                   };
@@ -14928,7 +15081,7 @@ const home={
                 }
                 if (res.mal){
                   var vo={
-                    src:res.mal,
+                    src:$imgnl(res.mal,256),
                     title:"MAL Avatar",
                     rsrc:"-mal"
                   };
@@ -14940,7 +15093,7 @@ const home={
                 }
                 for (var i=0;i<_API.ppic_data.length;i++){
                   var vo={
-                    src:_API.ppic_base+"pic/"+_API.ppic_data[i].src+".png",
+                    src:$imgnl(_API.ppic_base+"pic/"+_API.ppic_data[i].src+".png",256),
                     title:_API.ppic_data[i].title,
                     rsrc:_API.ppic_data[i].src
                   };
@@ -15420,6 +15573,7 @@ const home={
     home.sidebar.profile=profile;
     profile.onclick=home.sidebar.itemclick;
     home.sidebar.items=[profile];
+    home.profiles.refresh_pfp();
 
     /* Provider sources are removed; the torrent UI is the only source. */
     home.sidebar.contents.onclick=
@@ -16395,6 +16549,20 @@ const home={
           '<c>lock_open</c> AniList Logout<span class="value">'+special(_MAL.alauth.user)+'</span>':
           '<c>hub</c> AniList Login'
         );
+
+        if (_MAL.islogin(1)){
+          home.settings.tools._s_alanilistpfp=$n(
+            'div','',{
+              action:'*anilistpfp',
+              s_desc:'Use your AniList profile picture instead of the local avatar'
+            },
+            home.settings.integration.P,
+            '<c class="check">clear</c><c>account_circle</c> AniList Profile Picture'
+          );
+          var pfpCheck=home.settings.tools._s_alanilistpfp.firstElementChild;
+          pfpCheck.className='check';
+          pfpCheck.innerHTML=home.profiles.use_anilist_pfp()?'check':'clear';
+        }
 
         home.settings.tools._s_listprog=$n(
           'div','',{

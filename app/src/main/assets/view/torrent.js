@@ -266,10 +266,12 @@
   function promptText(title, message, maxLen, defVal, cb) {
     if (typeof _API !== "undefined" && _API && _API.textPrompt) {
       _API.textPrompt(title, message, false, maxLen || 512, defVal || "", function (res) {
-        if (res && typeof res === "object" && "value" in res) {
+        if (res === null || res === undefined) {
+          cb(null);
+        } else if (typeof res === "object" && "value" in res) {
           cb(String(res.value || ""));
         } else {
-          cb(null);
+          cb(String(res));
         }
       }, true);
       return;
@@ -503,15 +505,6 @@
     var pane = el("div", "anesa_pane");
     ui.appendChild(pane);
     dom.pane = pane;
-
-    var footer = el("div", "anesa_footer");
-    footer.innerHTML =
-      "<span><b>Up/Down</b> Navigate</span>" +
-      "<span><b>Left/Right</b> Switch Tab</span>" +
-      "<span><b>Enter</b> Primary Action</span>" +
-      "<span><b>Menu</b> Secondary Actions</span>" +
-      "<span><b>Back</b> Return / Close</span>";
-    ui.appendChild(footer);
 
     root.appendChild(ui);
     dom.ui = ui;
@@ -763,7 +756,7 @@
     if (isManual && state.active.length === 0) {
       state.activeLoading = true;
       state.activeError = "";
-      if (state.open && state.stack.length === 0 && state.tab === "active") render();
+      if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library")) render();
     }
     Promise.all([
       callBackend("torrent_active", {}),
@@ -795,14 +788,14 @@
       }
       if (sig !== state.activeSig || isManual) {
         state.activeSig = sig;
-        if (state.open && state.stack.length === 0 && state.tab === "active") {
+        if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library")) {
           render();
         }
       }
     }).catch(function (err) {
       state.activeLoading = false;
       state.activeError = normalizeError(err);
-      if (state.open && state.stack.length === 0 && state.tab === "active") {
+      if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library")) {
         render();
       }
     }).then(function () {
@@ -811,7 +804,7 @@
   }
 
   function maybeStartActivePolling() {
-    if (state.open && state.stack.length === 0 && state.tab === "active" && !document.hidden) {
+    if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library") && !document.hidden) {
       if (!state.activePollTimer) {
         state.activePollTimer = setInterval(function () {
           if (!state.open || state.stack.length > 0 || state.tab !== "active" || document.hidden) {
@@ -1000,7 +993,7 @@
     if (action === "rescan") {
       callBackend("torrent_rescan", { hashes: [hash] }).then(function () {
         toast("Rescan started");
-        if (state.tab === "active") loadActive(true);
+        if ((state.tab === "active" || state.tab === "library")) loadActive(true);
         else if (state.tab === "library") loadLibrary();
       }).catch(function (err) {
         toast("Rescan failed: " + normalizeError(err));
@@ -1008,7 +1001,7 @@
     } else if (action === "remove_bg") {
       callBackend("torrent_remove_background", { hashes: [hash] }).then(function () {
         toast("Removed from background downloads");
-        if (state.tab === "active") loadActive(true);
+        if ((state.tab === "active" || state.tab === "library")) loadActive(true);
         else if (state.tab === "library") loadLibrary();
       }).catch(function (err) {
         toast("Action failed: " + normalizeError(err));
@@ -1018,7 +1011,7 @@
         if (!ok) return;
         callBackend("torrent_delete", { hashes: [hash] }).then(function () {
           toast("Torrent deleted");
-          if (state.tab === "active") loadActive(true);
+          if ((state.tab === "active" || state.tab === "library")) loadActive(true);
           else if (state.tab === "library") loadLibrary();
         }).catch(function (err) {
           toast("Delete failed: " + normalizeError(err));
@@ -1083,7 +1076,7 @@
       }
     } else if (state.tab === "search") {
       renderSearchTab();
-    } else if (state.tab === "active") {
+    } else if ((state.tab === "active" || state.tab === "library")) {
       renderActiveTab();
     } else if (state.tab === "library") {
       renderLibraryTab();
@@ -1313,6 +1306,17 @@
 
   function playLibraryEntry(entry) {
     if (!entry || !entry.hash) return Promise.resolve(null);
+    /* Episodes tied to a media id use the main TV player. */
+    if (Number(entry.mediaId) > 0 && typeof pb !== "undefined"
+        && pb && typeof pb.open === "function"
+        && typeof torrent_source !== "undefined") {
+      try {
+        pb.open(
+          torrent_source.prefix + entry.mediaId + "#" + (Number(entry.episode) || 1),
+          entry.mediaId);
+        return Promise.resolve(null);
+      } catch (e) {}
+    }
     return callBackend("add_torrent", {
       id: entry.hash,
       media_id: Number(entry.mediaId) || 0,
@@ -2067,13 +2071,11 @@
     return null;
   }
 
-  function startRelease(media, episode, release, candidates) {
+  function addRelease(media, episode, release, candidates) {
     var identifier = releaseIdentifier(release);
     if (!identifier) {
-      toast("This release has no usable torrent link");
-      return Promise.resolve(null);
+      return Promise.reject(new Error("Release has no usable torrent link"));
     }
-    toast("Starting torrent stream...");
     return callBackend("add_torrent", {
       id: identifier,
       media_id: media.id,
@@ -2089,62 +2091,92 @@
       /* Refresh the active stream port before the native player validates
          the loopback URL. */
       return callBackend("status", {}).then(function () {
-        openPlayer(file);
-        player.media = media;
-        player.episode = episode;
-        player.matchCandidates = candidates || [release];
-        if (dom.playerSourcesBtn) {
-          dom.playerSourcesBtn.style.display =
-            player.matchCandidates.length > 1 ? "" : "none";
-        }
-        updatePlayerUi();
-        fetchSkipRanges(media, episode);
-        return file;
+        return {
+          file: file,
+          release: release,
+          candidates: candidates || [release],
+          media: media,
+          episode: episode
+        };
       });
     });
   }
 
-  function playEpisode(media, episode, forcePicker) {
+  function resolveEpisode(media, episode, forcePicker) {
     if (!media || !media.id) {
-      toast("Missing anime data");
-      return Promise.resolve(null);
+      return Promise.reject(new Error("Missing anime data"));
     }
     episode = Math.max(1, Number(episode) || 1);
-    toast("Searching episode " + episode + " torrent...");
-    return matchTorrent(media, episode).then(function (results) {
-      if (!results || !results.length) {
-        toast("No torrent found for episode " + episode);
-        return null;
-      }
-      var remembered = storedRelease(media.id, episode);
-      var chosen = null;
-      if (remembered) {
-        for (var i = 0; i < results.length; i++) {
-          var key = results[i].infoHash || releaseIdentifier(results[i]);
-          if (key && String(key) === remembered) {
-            chosen = results[i];
-            break;
+
+    function searchFresh() {
+      toast("Searching episode " + episode + " torrent...");
+      return matchTorrent(media, episode).then(function (results) {
+        if (!results || !results.length) {
+          throw new Error("No torrent found for episode " + episode);
+        }
+        var remembered = forcePicker ? "" : storedRelease(media.id, episode);
+        var chosen = null;
+        if (remembered) {
+          for (var i = 0; i < results.length; i++) {
+            var key = results[i].infoHash || releaseIdentifier(results[i]);
+            if (key && String(key) === remembered) {
+              chosen = results[i];
+              break;
+            }
           }
         }
-      }
-      if (forcePicker) {
+        if (chosen) {
+          return addRelease(media, episode, chosen, results);
+        }
+        /* Show every match with the best one preselected. */
         return chooseRelease(results).then(function (picked) {
           if (!picked) return null;
-          return startRelease(media, episode, picked, results);
+          return addRelease(media, episode, picked, results);
         });
-      }
-      var start = chosen ? results.indexOf(chosen) : 0;
-      if (start < 0) start = 0;
-      function attempt(index) {
-        if (index >= results.length || index >= start + 3) {
-          return Promise.resolve(null);
+      });
+    }
+
+    return callBackend("torrent_library", {})
+      .catch(function () { return []; })
+      .then(function (library) {
+        var entries = Array.isArray(library) ? library : [];
+        for (var i = 0; i < entries.length; i++) {
+          var entry = entries[i];
+          if (Number(entry.mediaId) === Number(media.id) &&
+              Number(entry.episode) === Number(episode)) {
+            /* Already downloaded: no selection needed. */
+            return addRelease(media, episode, {
+              magnet: entry.hash,
+              infoHash: entry.hash,
+              title: entry.name || entry.hash,
+              parsed: {}
+            }, []).catch(function () {
+              return searchFresh();
+            });
+          }
         }
-        return startRelease(media, episode, results[index], results).catch(function (err) {
-          toast("Release failed: " + normalizeError(err));
-          return attempt(index + 1);
-        });
-      }
-      return attempt(start);
+        return searchFresh();
+      });
+  }
+
+  function openResolvedPlayer(resolved) {
+    if (!resolved) return null;
+    openPlayer(resolved.file);
+    player.media = resolved.media;
+    player.episode = resolved.episode;
+    player.matchCandidates = resolved.candidates || [];
+    if (dom.playerSourcesBtn) {
+      dom.playerSourcesBtn.style.display =
+        player.matchCandidates.length > 1 ? "" : "none";
+    }
+    updatePlayerUi();
+    fetchSkipRanges(resolved.media, resolved.episode);
+    return resolved.file;
+  }
+
+  function playEpisode(media, episode, forcePicker) {
+    return resolveEpisode(media, episode, forcePicker).then(function (resolved) {
+      return openResolvedPlayer(resolved);
     }).catch(function (err) {
       toast("Torrent playback failed: " + normalizeError(err));
       return null;
@@ -2159,7 +2191,9 @@
     chooseRelease(candidates).then(function (release) {
       if (!release) return;
       closePlayer();
-      startRelease(media, episode, release, candidates).catch(function (err) {
+      addRelease(media, episode, release, candidates).then(function (resolved) {
+        openResolvedPlayer(resolved);
+      }).catch(function (err) {
         toast("Failed to switch release: " + normalizeError(err));
       });
     });
@@ -2710,6 +2744,7 @@
     isOpen: function () { return state.open || player.open; },
     call: callBackend,
     clientDefaults: function () { return mergeClientSettings(null); },
+    resolveEpisode: resolveEpisode,
     playEpisode: playEpisode,
     pickEpisode: function (media, episode) {
       return playEpisode(media, episode, true);

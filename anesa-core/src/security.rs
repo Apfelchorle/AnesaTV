@@ -33,6 +33,7 @@ const PROXY_FETCH_HOSTS: &[&str] = &[
     "s4.anilist.co",
     "cdn.myanimelist.net",
     "api-cdn.myanimelist.net",
+    "raw.githubusercontent.com",
 ];
 
 /// Subpaths that are explicitly allowed on multi-purpose hosts (e.g. GitHub sponsors only).
@@ -386,6 +387,10 @@ mod tests {
         assert!(validate_proxy_fetch_url("https://api.aniskip.com/v2/skip-times/1/1").is_ok());
         assert!(validate_proxy_fetch_url("https://s4.anilist.co/file/anilistcdn/x.jpg").is_ok());
         assert!(validate_proxy_fetch_url("https://cdn.myanimelist.net/images/anime/1.jpg").is_ok());
+        assert!(validate_proxy_fetch_url(
+            "https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/ppic/ppic.json"
+        )
+        .is_ok());
         assert!(validate_proxy_fetch_url("http://graphql.anilist.co/").is_err());
         assert!(validate_proxy_fetch_url("https://graphql.anilist.co.evil.example/").is_err());
         assert!(validate_proxy_fetch_url("https://evil.example/").is_err());
