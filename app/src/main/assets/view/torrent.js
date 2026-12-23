@@ -1,9 +1,9 @@
 /*
  * AnimeTV Torrent UI & Dedicated Player Overlay (anesa-core)
  *
- * Standalone torrent-first shell. Exposes window.AnesaUI, window._KEYEV,
- * window.__ANESA_CALLBACK and window.__ANESA_EVENT; bootstraps itself once
- * the DOM is ready. No provider UI globals are required.
+ * Loaded before m.js. Top-level code only defines window.AnesaUI and the
+ * window.__ANESA_CALLBACK / window.__ANESA_EVENT hooks; every m.js global is
+ * accessed only after m.js has loaded and home.init() calls AnesaUI.init().
  */
 (function () {
   "use strict";
@@ -127,27 +127,17 @@
     playerSeekBuf: null,
     playerSeekVal: null,
     playerPlayBtn: null,
-    playerSubBtn: null,
-    modalLayer: null,
-    modalTitle: null,
-    modalMsg: null,
-    modalInputWrap: null,
-    modalInput: null,
-    modalOptions: null,
-    modalActions: null,
-    toastEl: null
+    playerSubBtn: null
   };
 
   // Current rendered selectable rows for key navigation
   var currentRows = [];
-  var modal = null;
-  var toastTimer = null;
 
   // ----------------------------- Helpers -----------------------------
 
   function isElectronEnv() {
     if (typeof _ISELECTRON !== "undefined" && _ISELECTRON) return true;
-    return typeof _JSAPI !== "undefined" && !!_JSAPI && _JSAPI.isElectron === true;
+    return typeof _JSAPI !== "undefined" && !!_JSAPI && ("isElectron" in _JSAPI);
   }
 
   function normalizeError(err) {
@@ -181,258 +171,19 @@
   }
 
   function toast(msg) {
-    var text = String(msg == null ? "" : msg);
-    console.log("[AnesaUI]", text);
-    if (!dom.toastEl) return;
     try {
-      dom.toastEl.textContent = text;
-      dom.toastEl.classList.add("active");
-      if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(function () {
-        if (dom.toastEl) dom.toastEl.classList.remove("active");
-      }, 2600);
+      if (typeof _API !== "undefined" && _API && _API.showToast) {
+        _API.showToast(String(msg));
+        return;
+      }
     } catch (e) {}
+    console.log("[AnesaUI]", msg);
   }
 
-  function clickSfx() {}
-
-  function renderModalSelection() {
-    if (!modal) return;
-    var i;
-    if (modal.kind === "menu" || modal.kind === "list") {
-      for (i = 0; i < modal.optionEls.length; i++) {
-        if (i === modal.sel) {
-          modal.optionEls[i].classList.add("active");
-          try { modal.optionEls[i].scrollIntoView({ block: "nearest" }); } catch (e) {}
-        } else {
-          modal.optionEls[i].classList.remove("active");
-        }
-      }
-    } else {
-      for (i = 0; i < modal.buttonEls.length; i++) {
-        if (i === modal.btnSel) {
-          modal.buttonEls[i].classList.add("active");
-        } else {
-          modal.buttonEls[i].classList.remove("active");
-        }
-      }
-    }
-  }
-
-  function dismissModal(cancelled) {
-    if (!modal) return;
-    var m = modal;
-    modal = null;
-    if (dom.modalLayer) dom.modalLayer.classList.remove("active");
+  function clickSfx() {
     try {
-      if (dom.modalInput) dom.modalInput.blur();
-      if (!isElectronEnv() && _JSAPI && _JSAPI.showIme) _JSAPI.showIme(false);
+      if (typeof clk === "function") clk();
     } catch (e) {}
-    if (cancelled && m.onCancel) {
-      try { m.onCancel(); } catch (err) { console.error("[AnesaUI] modal cancel", err); }
-    }
-  }
-
-  function pickModalOption(idx) {
-    if (!modal || (modal.kind !== "menu" && modal.kind !== "list")) return;
-    if (!modal.options || idx < 0 || idx >= modal.options.length) return;
-    var opt = modal.options[idx];
-    var cb = modal.onPick;
-    dismissModal(false);
-    if (cb) cb(opt.value);
-  }
-
-  function activateModalButton(idx) {
-    if (!modal || !modal.buttons || idx < 0 || idx >= modal.buttons.length) return;
-    if (modal.kind === "confirm") {
-      var val = modal.buttons[idx].value;
-      var cb = modal.onPick;
-      dismissModal(false);
-      if (cb) cb(!!val);
-      return;
-    }
-    if (modal.kind === "prompt") {
-      if (modal.buttons[idx].value === "ok") {
-        submitPrompt();
-      } else {
-        dismissModal(true);
-      }
-    }
-  }
-
-  function submitPrompt() {
-    if (!modal || modal.kind !== "prompt" || !dom.modalInput) return;
-    var val = String(dom.modalInput.value || "");
-    var maxLen = modal.input && modal.input.maxLen ? modal.input.maxLen : 0;
-    if (maxLen > 0 && val.length > maxLen) val = val.slice(0, maxLen);
-    var cb = modal.onPick;
-    dismissModal(false);
-    if (cb) cb(val);
-  }
-
-  function openModal(cfg) {
-    if (modal) dismissModal(true);
-    modal = {
-      kind: cfg.kind,
-      options: cfg.options || [],
-      buttons: cfg.buttons || [],
-      sel: Math.max(0, Number(cfg.selectedIndex) || 0),
-      btnSel: Math.max(0, Number(cfg.initialButton) || 0),
-      input: cfg.input || null,
-      onPick: cfg.onPick || null,
-      onCancel: cfg.onCancel || null,
-      optionEls: [],
-      buttonEls: []
-    };
-    if (modal.sel >= modal.options.length) modal.sel = Math.max(0, modal.options.length - 1);
-    if (modal.btnSel >= modal.buttons.length) modal.btnSel = Math.max(0, modal.buttons.length - 1);
-
-    dom.modalTitle.textContent = cfg.title || "";
-    dom.modalMsg.textContent = cfg.message || "";
-    dom.modalMsg.style.display = cfg.message ? "" : "none";
-    dom.modalOptions.innerHTML = "";
-    dom.modalActions.innerHTML = "";
-    dom.modalInputWrap.innerHTML = "";
-    dom.modalInputWrap.style.display = "none";
-    dom.modalInput = null;
-
-    if (cfg.input) {
-      dom.modalInputWrap.style.display = "";
-      var inp = el("input", "anesa_modal_input");
-      inp.type = "text";
-      inp.autocomplete = "off";
-      inp.spellcheck = false;
-      if (cfg.input.maxLen) inp.maxLength = cfg.input.maxLen;
-      inp.value = cfg.input.value != null ? String(cfg.input.value) : "";
-      inp.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          submitPrompt();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          dismissModal(true);
-        }
-      });
-      inp.addEventListener("focus", function () {
-        try { if (!isElectronEnv() && _JSAPI && _JSAPI.showIme) _JSAPI.showIme(true); } catch (e) {}
-      });
-      dom.modalInputWrap.appendChild(inp);
-      dom.modalInput = inp;
-    }
-
-    if (modal.options.length > 0) {
-      modal.options.forEach(function (opt, idx) {
-        var row = el("button", "anesa_modal_option");
-        row.type = "button";
-        if (opt.icon) row.appendChild(iconEl(opt.icon));
-        row.appendChild(el("span", "anesa_modal_option_label", opt.text));
-        row.onmouseenter = function () {
-          modal.sel = idx;
-          renderModalSelection();
-        };
-        row.onclick = function () {
-          clickSfx();
-          pickModalOption(idx);
-        };
-        dom.modalOptions.appendChild(row);
-        modal.optionEls.push(row);
-      });
-    }
-    if (modal.buttons.length > 0) {
-      modal.buttons.forEach(function (btn, idx) {
-        var b = el("button", "anesa_modal_btn" + (btn.primary ? " primary" : ""), btn.label);
-        b.type = "button";
-        b.onclick = function () {
-          clickSfx();
-          activateModalButton(idx);
-        };
-        dom.modalActions.appendChild(b);
-        modal.buttonEls.push(b);
-      });
-    }
-
-    dom.modalLayer.classList.add("active");
-    renderModalSelection();
-    if (dom.modalInput) {
-      setTimeout(function () {
-        try { dom.modalInput.focus(); } catch (e) {}
-      }, 30);
-    }
-  }
-
-  function promptText(title, message, maxLen, defVal, cb) {
-    openModal({
-      kind: "prompt",
-      title: title,
-      message: message,
-      input: { value: defVal || "", maxLen: maxLen || 512 },
-      buttons: [
-        { label: "Cancel", value: "cancel" },
-        { label: "OK", value: "ok", primary: true }
-      ],
-      initialButton: 1,
-      onPick: function (val) { cb(val === null ? null : String(val)); },
-      onCancel: function () { cb(null); }
-    });
-  }
-
-  function confirmDialog(title, message, cb) {
-    openModal({
-      kind: "confirm",
-      title: title,
-      message: message,
-      buttons: [
-        { label: "Cancel", value: false },
-        { label: "OK", value: true, primary: true }
-      ],
-      initialButton: 1,
-      onPick: function (ok) { cb(!!ok); },
-      onCancel: function () { cb(false); }
-    });
-  }
-
-  function showMenu(title, items, cb) {
-    items = items || [];
-    if (items.length === 0) {
-      cb(null);
-      return;
-    }
-    openModal({
-      kind: "menu",
-      title: title,
-      options: items.map(function (it, idx) {
-        return {
-          icon: it && it.icon ? it.icon : "arrow_right",
-          text: String(it && it.title != null ? it.title : it),
-          value: idx
-        };
-      }),
-      selectedIndex: 0,
-      onPick: function (idx) {
-        cb(idx >= 0 && idx < items.length ? items[idx] : null);
-      },
-      onCancel: function () { cb(null); }
-    });
-  }
-
-  function showChoiceList(title, labels, selectedIndex, cb) {
-    labels = labels || [];
-    if (labels.length === 0) {
-      cb(null);
-      return;
-    }
-    var sel = Number(selectedIndex);
-    if (!isFinite(sel) || sel < 0 || sel >= labels.length) sel = 0;
-    openModal({
-      kind: "list",
-      title: title,
-      options: labels.map(function (label, idx) {
-        return { icon: "", text: String(label), value: idx };
-      }),
-      selectedIndex: sel,
-      onPick: function (idx) { cb(idx); },
-      onCancel: function () { cb(null); }
-    });
   }
 
   function fmtBytes(bytes) {
@@ -506,6 +257,61 @@
       }
     }
     return out;
+  }
+
+  function promptText(title, message, maxLen, defVal, cb) {
+    if (typeof _API !== "undefined" && _API && _API.textPrompt) {
+      _API.textPrompt(title, message, false, maxLen || 512, defVal || "", function (res) {
+        if (res && typeof res === "object" && "value" in res) {
+          cb(String(res.value || ""));
+        } else {
+          cb(null);
+        }
+      }, true);
+      return;
+    }
+    var val = window.prompt(title + "\n" + message, defVal || "");
+    cb(val === null ? null : String(val));
+  }
+
+  function confirmDialog(title, message, cb) {
+    if (typeof _API !== "undefined" && _API && _API.confirm) {
+      _API.confirm(title, esc(message), function (ok) {
+        cb(!!ok);
+      });
+      return;
+    }
+    cb(window.confirm(title + "\n" + message));
+  }
+
+  function showMenu(title, items, cb) {
+    if (typeof listOrder !== "undefined" && listOrder && listOrder.showMenu) {
+      listOrder.showMenu(title, items.map(function (it) {
+        return { icon: it.icon || "arrow_right", title: esc(it.title) };
+      }), 0, function (idx) {
+        if (idx === null || idx === undefined || idx < 0 || idx >= items.length) {
+          cb(null);
+          return;
+        }
+        cb(items[idx]);
+      });
+      return;
+    }
+    if (items.length > 0) cb(items[0]);
+  }
+
+  function showChoiceList(title, labels, selectedIndex, cb) {
+    if (typeof listOrder !== "undefined" && listOrder && listOrder.showList) {
+      listOrder.showList(title, labels, selectedIndex, function (idx) {
+        if (idx === null || idx === undefined) {
+          cb(null);
+          return;
+        }
+        cb(idx);
+      }, false, "", true);
+      return;
+    }
+    cb(null);
   }
 
   // ----------------------------- RPC Bridge -----------------------------
@@ -813,34 +619,6 @@
 
     root.appendChild(pl);
     dom.player = pl;
-
-    // Internal modal dialog layer (prompt / confirm / menu / choice list)
-    var modalLayer = el("div", "");
-    modalLayer.id = "anesa_modal_layer";
-    var modalBox = el("div", "anesa_modal");
-    var modalTitle = el("div", "anesa_modal_title");
-    var modalMsg = el("div", "anesa_modal_msg");
-    var modalInputWrap = el("div", "anesa_modal_input_wrap");
-    var modalOptions = el("div", "anesa_modal_options");
-    var modalActions = el("div", "anesa_modal_actions");
-    modalBox.appendChild(modalTitle);
-    modalBox.appendChild(modalMsg);
-    modalBox.appendChild(modalInputWrap);
-    modalBox.appendChild(modalOptions);
-    modalBox.appendChild(modalActions);
-    modalLayer.appendChild(modalBox);
-    root.appendChild(modalLayer);
-    dom.modalLayer = modalLayer;
-    dom.modalTitle = modalTitle;
-    dom.modalMsg = modalMsg;
-    dom.modalInputWrap = modalInputWrap;
-    dom.modalOptions = modalOptions;
-    dom.modalActions = modalActions;
-
-    // Toast layer
-    var toastEl = el("div", "anesa_toast");
-    root.appendChild(toastEl);
-    dom.toastEl = toastEl;
   }
 
   function init() {
@@ -856,26 +634,6 @@
     }
 
     window.addEventListener("message", onPlayerFrameMessage);
-    if (isElectronEnv()) {
-      document.addEventListener("keydown", function (ev) {
-        var tag = ev.target && ev.target.tagName ? String(ev.target.tagName).toUpperCase() : "";
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-        var map = {
-          ArrowUp: 38,
-          ArrowDown: 40,
-          ArrowLeft: 37,
-          ArrowRight: 39,
-          Enter: 13,
-          Escape: 27,
-          Backspace: 8
-        };
-        var code = map[ev.key];
-        if (code === undefined && ev.key === "ContextMenu") code = 93;
-        if (code === undefined) return;
-        ev.preventDefault();
-        onKey(code);
-      });
-    }
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) {
         stopActivePolling();
@@ -1873,17 +1631,17 @@
     });
 
     addRow(list, {
-      title: "DHT",
-      subtitle: "Always disabled: UDP DHT bypasses the local egress filter",
-      value: "Disabled",
-      staticRow: true
+      title: "Disable DHT",
+      subtitle: "When ON, Distributed Hash Table is disabled",
+      value: cs.torrentDht ? "ON (Disabled)" : "OFF (Enabled)",
+      onPrimary: function () { saveClientSettings({ torrentDht: !cs.torrentDht }); }
     });
 
     addRow(list, {
-      title: "PeX",
-      subtitle: "Peer exchange reuses proxied peer connections",
-      value: "Enabled for public torrents",
-      staticRow: true
+      title: "Disable PeX",
+      subtitle: "When ON, Peer Exchange is disabled",
+      value: cs.torrentPex ? "ON (Disabled)" : "OFF (Enabled)",
+      onPrimary: function () { saveClientSettings({ torrentPex: !cs.torrentPex }); }
     });
 
     addRow(list, {
@@ -1963,7 +1721,7 @@
 
     addRow(list, {
       title: "Torrent Port",
-      subtitle: "TCP/UDP listen port (0 = loopback-only random, 1-65535 = all interfaces)",
+      subtitle: "TCP/UDP listen port (0 = random, 1-65535)",
       value: String(cs.torrentPort),
       onPrimary: function () {
         promptText("Torrent Port", "Enter port (0-65535):", 5, String(cs.torrentPort), function (val) {
@@ -1974,6 +1732,23 @@
             return;
           }
           saveClientSettings({ torrentPort: n });
+        });
+      }
+    });
+
+    addRow(list, {
+      title: "DHT Port",
+      subtitle: "DHT UDP port (0 = random, 1-65535)",
+      value: String(cs.dhtPort),
+      onPrimary: function () {
+        promptText("DHT Port", "Enter port (0-65535):", 5, String(cs.dhtPort), function (val) {
+          if (val === null) return;
+          var n = parseInt(val, 10);
+          if (isNaN(n) || n < 0 || n > 65535) {
+            toast("Port must be between 0 and 65535");
+            return;
+          }
+          saveClientSettings({ dhtPort: n });
         });
       }
     });
@@ -2049,7 +1824,6 @@
   function onPlayerFrameMessage(e) {
     if (!player.open || !player.isElectron || !player.iframe) return;
     if (e.source !== player.iframe.contentWindow) return;
-    if (e.origin !== window.location.origin) return;
     var data;
     try {
       data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
@@ -2143,7 +1917,6 @@
     } else {
       dom.player.classList.remove("electron_mode");
       document.body.classList.add("playback_on_video");
-      document.documentElement.classList.add("playback_on_video");
       try { _JSAPI.setLandscape(true); } catch (e) {}
       try { _JSAPI.videoSetUrl(player.url); } catch (e) {}
       startAndroidPoll();
@@ -2174,7 +1947,6 @@
       try { _JSAPI.videoSetUrl(""); } catch (e) {}
       try { _JSAPI.setLandscape(false); } catch (e) {}
       document.body.classList.remove("playback_on_video");
-      document.documentElement.classList.remove("playback_on_video");
     }
     document.body.classList.remove("anesa_playing");
     dom.player.classList.remove("active");
@@ -2479,58 +2251,9 @@
   // ----------------------------- Key Handler -----------------------------
 
   function onKey(c) {
-    if (c === 1013) return true;
-
-    if (modal) {
-      if (modal.kind === "prompt") {
-        if (c === 27) {
-          dismissModal(true);
-        } else if (c === 13) {
-          submitPrompt();
-        } else if (c === 8 && dom.modalInput) {
-          dom.modalInput.value = String(dom.modalInput.value || "").slice(0, -1);
-        } else if (c >= 48 && c <= 57 && dom.modalInput) {
-          var maxLen = modal.input && modal.input.maxLen ? modal.input.maxLen : 0;
-          var cur = String(dom.modalInput.value || "");
-          if (!maxLen || cur.length < maxLen) {
-            dom.modalInput.value = cur + String.fromCharCode(c);
-          }
-        }
-        return true;
-      }
-      if (modal.kind === "confirm") {
-        if (c === 27) {
-          dismissModal(true);
-        } else if (c === 37 || c === 38) {
-          modal.btnSel = modal.btnSel > 0 ? modal.btnSel - 1 : modal.buttons.length - 1;
-          renderModalSelection();
-        } else if (c === 39 || c === 40) {
-          modal.btnSel = modal.btnSel < modal.buttons.length - 1 ? modal.btnSel + 1 : 0;
-          renderModalSelection();
-        } else if (c === 13) {
-          activateModalButton(modal.btnSel);
-        }
-        return true;
-      }
-      if (modal.kind === "menu" || modal.kind === "list") {
-        if (c === 27) {
-          dismissModal(true);
-        } else if (c === 38) {
-          modal.sel = modal.sel > 0 ? modal.sel - 1 : modal.options.length - 1;
-          renderModalSelection();
-        } else if (c === 40) {
-          modal.sel = modal.sel < modal.options.length - 1 ? modal.sel + 1 : 0;
-          renderModalSelection();
-        } else if (c === 13) {
-          pickModalOption(modal.sel);
-        }
-        return true;
-      }
-    }
-
     if (!state.open && !player.open) return false;
 
-    var kBack = 27;
+    var kBack = typeof KBACK !== "undefined" ? KBACK : 27;
     var kEnter = typeof KENTER !== "undefined" ? KENTER : 13;
     var kEnterUp = typeof KENTER_UP !== "undefined" ? KENTER_UP : 1013;
     var kMenu = typeof KMENU !== "undefined" ? KMENU : 93;
@@ -2610,54 +2333,11 @@
     return true;
   }
 
-  /** Native Back key: close topmost modal/player/view; false means exit. */
-  function onBackPressed() {
-    if (modal) {
-      dismissModal(true);
-      return true;
-    }
-    if (player.open) {
-      closePlayer();
-      return true;
-    }
-    if (state.open && state.stack.length > 0) {
-      popView();
-      return true;
-    }
-    return false;
-  }
-
   window.AnesaUI = {
     init: init,
     open: open,
     close: close,
-    closePlayer: closePlayer,
     onKey: onKey,
-    onBackPressed: onBackPressed,
     isOpen: function () { return state.open || player.open; }
   };
-
-  window._KEYEV = function (c) {
-    try {
-      return window.AnesaUI.onKey(Number(c));
-    } catch (err) {
-      console.error("[AnesaUI] key error", err);
-      return false;
-    }
-  };
-
-  function boot() {
-    try {
-      init();
-      open();
-    } catch (err) {
-      console.error("[AnesaUI] boot failed", err);
-    }
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
-  } else {
-    boot();
-  }
 })();
