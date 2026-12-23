@@ -185,7 +185,7 @@ fn find_episode(text: &str) -> Option<(usize, u32, Option<u32>, bool)> {
         if let (Some(start), Some(end), Some(m)) =
             (cap_u32(&caps, 1), cap_u32(&caps, 2), caps.get(0))
         {
-            if end >= start && (start < 1900 && end < 1900) {
+            if end >= start && plausible_episode(start) && plausible_episode(end) {
                 return Some((m.start(), start, Some(end), end > start));
             }
         }
