@@ -8714,6 +8714,87 @@ const pb={
       pb.setskip_track(1);
     }
   },
+  torrent_subtitle_watch:null,
+  torrent_subtitle_cues:[],
+  torrent_subtitle_track:null,
+  torrent_subtitle_last:null,
+  torrent_subtitle_stop:function(){
+    if (pb.torrent_subtitle_watch){
+      try{
+        pb.torrent_subtitle_watch.dispose();
+      }catch(e){}
+      pb.torrent_subtitle_watch=null;
+    }
+    pb.torrent_subtitle_cues=[];
+    pb.torrent_subtitle_track=null;
+    pb.torrent_subtitle_last=null;
+    try{
+      if (vtt && vtt.h) vtt.h.innerHTML='';
+    }catch(e){}
+  },
+  torrent_subtitle_start:function(file){
+    pb.torrent_subtitle_stop();
+    if (!file || !file.hash || !file.id){
+      return;
+    }
+    if (!window.AnesaUI || typeof AnesaUI.watchSubtitles!=='function'){
+      return;
+    }
+    pb.torrent_subtitle_watch=AnesaUI.watchSubtitles(
+      file.hash, file.id,
+      function(cues, track){
+        pb.torrent_subtitle_cues=cues||[];
+        pb.torrent_subtitle_track=track;
+        pb.torrent_subtitle_render();
+      }
+    );
+  },
+  torrent_subtitle_render:function(){
+    if (!pb.vid_stat){
+      return;
+    }
+    var pos=(pb.vid_stat.pos||0)*1000;
+    var cues=pb.torrent_subtitle_cues||[];
+    var track=pb.torrent_subtitle_track;
+    var active=[];
+    for (var i=0;i<cues.length;i++){
+      var cue=cues[i];
+      if (track!==null && Number(cue.trackNumber)!==Number(track)){
+        continue;
+      }
+      var dur=(cue.duration>0)?cue.duration:3000;
+      if (pos>=cue.time && pos<cue.time+dur){
+        var text=cue.text;
+        try{
+          if (window.AnesaUI && typeof AnesaUI.sanitizeSubtitle==='function'){
+            text=AnesaUI.sanitizeSubtitle(text).text;
+          }
+        }catch(e){}
+        if (text){
+          active.push(text);
+        }
+      }
+    }
+    var joined=active.join('\n');
+    if (joined===pb.torrent_subtitle_last){
+      return;
+    }
+    pb.torrent_subtitle_last=joined;
+    try{
+      vtt.h.innerHTML='';
+      if (!joined){
+        return;
+      }
+      var lines=joined.split('\n');
+      var holder=$n('div','vtt_obj',null,vtt.h,'');
+      for (var j=0;j<lines.length;j++){
+        if (j>0){
+          holder.appendChild(document.createElement('br'));
+        }
+        holder.appendChild(document.createTextNode(lines[j]));
+      }
+    }catch(e){}
+  },
   setskip_track:function(haveduration){
     /* Check Skip Data */
     pb.pb_track_skip1.style.left=
@@ -8770,6 +8851,7 @@ const pb={
     _API.setMessage(null);
     _API.setKey(null);
 
+    pb.torrent_subtitle_stop();
     vtt.clear();
 
     if (noclean){
@@ -8929,6 +9011,7 @@ const pb={
       pb.vid_stat.pos=v.position;
       pb.vid_stat.duration=v.duration;
       pb.track_update_pos();
+      pb.torrent_subtitle_render();
 
       /* Check Skip Data */
       var sk=0;
@@ -9530,6 +9613,10 @@ const pb={
       playUrl=location.origin+'/__torrentstream/?url='+encodeURIComponent(playUrl);
     }
     pb.init_video_mp4upload(playUrl);
+    pb.torrent_subtitle_start({
+      hash:pb.data.stream_file_hash,
+      id:pb.data.stream_file_id
+    });
     if (pb.data.torrent_media){
       pb.aniskip_load();
     }
@@ -9580,6 +9667,8 @@ const pb={
       skip:[[0,0],[0,0]],
       source_type:'torrent_file',
       stream_file_url:file.url,
+      stream_file_hash:file.hash||'',
+      stream_file_id:Number(file.id)||0,
       torrent_media:m.id?m:null
     };
     for (var i=1;i<=eps;i++){
@@ -9618,6 +9707,7 @@ const pb={
         playUrl=location.origin+'/__torrentstream/?url='+encodeURIComponent(playUrl);
       }
       pb.init_video_mp4upload(playUrl);
+      pb.torrent_subtitle_start(resolved.file);
       pb.aniskip_load();
     }).catch(function(err){
       pb.playback_error('PLAYBACK ERROR',

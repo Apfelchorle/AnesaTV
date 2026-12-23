@@ -42,6 +42,7 @@
   var pendingCalls = {};
   var callSeq = 1;
   var electronUnsub = null;
+  var subtitleWatchers = [];
 
   var state = {
     initialized: false,
@@ -2548,9 +2549,60 @@
       if (cues.length > 10000) cues.splice(0, 2000);
     }
 
+    for (var w = 0; w < subtitleWatchers.length; w++) {
+      var watcher = subtitleWatchers[w];
+      if (watcher.key === key) {
+        try {
+          watcher.cb(cues, watcher.trackNumber);
+        } catch (e) {}
+      }
+    }
+
     if (player.open && fileKey(player.hash, player.fileId) === key) {
       renderActiveSubtitle();
     }
+  }
+
+  /* Stream soft-subtitle cues for a torrent file to an external renderer
+     (the main pb player). Returns a handle with dispose(). */
+  function watchSubtitles(hash, id, cb) {
+    var key = fileKey(hash, id);
+    var watcher = { key: key, cb: cb, trackNumber: null, disposed: false };
+    subtitleWatchers.push(watcher);
+    function emit() {
+      if (watcher.disposed) return;
+      try {
+        cb(player.cuesByFile[key] || [], watcher.trackNumber);
+      } catch (e) {}
+    }
+    callBackend("torrent_tracks", { hash: hash, id: id }).then(function (tracks) {
+      if (watcher.disposed) return;
+      var list = Array.isArray(tracks) ? tracks : [];
+      var chosen = null;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].default) { chosen = list[i]; break; }
+      }
+      if (!chosen) {
+        for (var j = 0; j < list.length; j++) {
+          if (list[j] && String(list[j].type || "").toLowerCase().indexOf("text") >= 0) {
+            chosen = list[j];
+            break;
+          }
+        }
+      }
+      if (!chosen && list.length) chosen = list[0];
+      watcher.trackNumber = chosen ? Number(chosen.number) : null;
+      emit();
+    }).catch(function () { emit(); });
+    callBackend("torrent_subtitles", { hash: hash, id: id }).catch(function () {});
+    setTimeout(emit, 0);
+    return {
+      dispose: function () {
+        watcher.disposed = true;
+        var idx = subtitleWatchers.indexOf(watcher);
+        if (idx >= 0) subtitleWatchers.splice(idx, 1);
+      }
+    };
   }
 
   function updateSubtitleLabel() {
@@ -2760,6 +2812,8 @@
     isOpen: function () { return state.open || player.open; },
     call: callBackend,
     clientDefaults: function () { return mergeClientSettings(null); },
+    watchSubtitles: watchSubtitles,
+    sanitizeSubtitle: sanitizeAssText,
     resolveEpisode: resolveEpisode,
     playEpisode: playEpisode,
     pickEpisode: function (media, episode) {
