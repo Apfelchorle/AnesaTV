@@ -1,7 +1,7 @@
 # Anesa Backend in AnimeTV — Architecture & Hardening
 
-Status: Implemented torrent-first shell; local verification complete, CI/device
-builds pending
+Status: Restored TV-style UI with the integrated torrent backend; Rust/JS
+verified locally, Android/Electron runtime builds pending
 License: Combined distribution is BUSL-1.1 (`anesa-core`) with Apache-2.0 AnimeTV
 notices preserved
 
@@ -9,7 +9,7 @@ notices preserved
 
 AnimeTV runs the shared Rust `anesa-core` torrent backend (derived from
 [Anesa](https://github.com/Apfelchorle/anesa)) on Android and desktop Electron from a
-single crate, with a minimal standalone bundled UI:
+single crate, with the restored TV-style bundled UI:
 
 - In-process `librqbit` torrent engine: magnet / `.torrent` / bare hash add, metadata,
   file listing, statistics, peers, trackers, protocol status, library persistence,
@@ -30,17 +30,20 @@ single crate, with a minimal standalone bundled UI:
 
 Out of scope / removed:
 
-- Provider-scraping UI, injected provider pages, provider login/catalog code, remote
-  script loaders (`kai`), and provider/updater release metadata artifacts. The old
-  `m.js`/provider asset stack is deleted; only the torrent UI shell remains in
-  `app/src/main/assets/view/`.
+- Provider scraping and injected provider pages, provider catalog code, remote
+  script loaders (`kai`), and provider/updater release metadata artifacts. The
+  TV-style UI (`m.js`, `m.css`, `p.css`, login and player assets) is restored in
+  `app/src/main/assets/view/`, but every provider host stays stubbed and no provider
+  page or stream is loaded. Metadata (AniList, MyAnimeList, AniSkip, ani.zip) is
+  fetched through the core's same-origin `/__proxy/` route.
 - Tray icon, deep links, single-instance handling, Discord Rich Presence, casting /
   DLNA, remote-access HTTP host server, auto-updater, NSFW/extension proxy plumbing.
 - NZB/Usenet downloads: `torrent_create_nzb` and NZB client paths return a clear
   "not implemented" error.
 - Account/auth relay infrastructure is not in this tree: the AniList QR relay lives in
-  `Apfelchorle/cqn` and the MAL relay endpoint is `animetv.amarullz.com`. The current
-  minimal shell exposes torrent discovery and playback only.
+  `Apfelchorle/cqn` and the MAL relay endpoint is `animetv.amarullz.com`. The restored
+  UI reaches AniList/MAL metadata with existing tokens or public queries; interactive
+  MAL login and provider authentication remain stubbed.
 
 ## 2. Architecture
 
@@ -69,7 +72,8 @@ Out of scope / removed:
                                  │                  │
                     ┌────────────▼──────────────────▼──────────────┐
                     │  Bundled local UI (/__view/main.html)        │
-                    │  torrent.js / torrent.css / ui/player.*      │
+                    │  m.js TV UI + torrent.js overlay + player    │
+                    │  /__proxy/ metadata + /__torrentstream/      │
                     └──────────────────────────────────────────────┘
 ```
 
@@ -87,7 +91,9 @@ Modules:
   event broadcast channel. `dispatch(&str, Value)` validates parameters, rejects
   non-object params, normalizes errors and emits events. `status` reports
   `{version, engine, streamPort, downloadDir}` (effective configured download dir or
-  default).
+  default). `proxy_fetch` serves the UI's same-origin `/__proxy/` route with an
+  exact-host https allowlist, bounded request/response bodies and revalidated
+  redirects.
 - `security.rs` — conservative `is_public_ip` predicate covering IPv4 special-use,
   private, CGNAT, loopback, link-local, multicast/reserved ranges and IPv6 forms that
   embed IPv4 or fall outside global unicast (`2000::/3` minus Teredo/ORCHID/6to4/
@@ -199,14 +205,21 @@ Files: `app/src/main/java/com/amarullz/androidtv/animetvjmto/`
   low-importance notification channel and immutable content intent; stops the core
   on destroy.
 - `AnimeView.java` — WebView and native player owner:
-  - loads only `https://1.1.1.1/__view/main.html`; navigation to anything else,
-    including query/fragment URLs, is blocked;
-  - `shouldInterceptRequest` serves only `GET`/`HEAD` under `/__view/`, rejects
-    backslashes, NUL, control chars, empty/`.`/`..` segments and overlength paths,
-    reads from APK assets `view/`, sets MIME type, `no-store`, `nosniff`,
+  - starts at `https://1.1.1.1/__view/login/login.html#appstart`; navigation allows
+    only `/__view/main.html` (no query/fragment) and `/__view/login/login.html`
+    (no query; `#appstart` or `#pp=<n>` only);
+  - `shouldInterceptRequest` serves `GET`/`HEAD` under `/__view/`, plus the
+    same-origin `/__proxy/` metadata route (`GET`/`POST`/`HEAD`, never main-frame;
+    the POST body is consumed from the `Post-Body` header because WebView
+    intercepts do not expose XHR bodies). Asset paths reject backslashes, NUL,
+    control chars, empty/`.`/`..` segments and overlength paths, read from APK
+    assets `view/`, and set MIME type, `no-store`, `nosniff`,
     `Referrer-Policy: no-referrer`, and CSP per HTML file (`main.html`,
-    `ui/player.html`, otherwise strict `default-src 'none'`); everything else is a
-    404 response with no-store/nosniff;
+    `login/login.html`, `ui/player.html`, otherwise strict `default-src 'none'`);
+    everything else is a 404 response with no-store/nosniff;
+  - `JSViewApi` exposes bounded storage/profile/network/UI helpers, prompt dialogs
+    and native ExoPlayer controls; APK install, updater, provider, cast and voice
+    paths are stubs (no microphone permission is requested);
   - WebSettings: JavaScript enabled only for bundled UI; windows disabled, file and
     content access disabled, universal/file URL access disabled, save form data off,
     DOM storage/database off, geolocation off, mixed content never, cache
@@ -253,10 +266,15 @@ Files: `electron/src/`
   - denies all session permission requests/checks/device permissions, cancels all
     downloads, denies window-open requests and webview attachment globally;
   - main-frame navigation/redirect allows only exact
-    `https://1.1.1.1/__view/main.html` with no query/hash/credentials;
+    `https://1.1.1.1/__view/main.html` (no query/hash) and
+    `https://1.1.1.1/__view/login/login.html` (no query; `#appstart` or
+    `#pp=<n>` only), with no credentials;
   - `ipcMain.handle("anesa-call")` requires sender = main window webContents, frame
-    = mainFrame, frame URL = exact main shell URL, and method in the fixed
-    20-method allowlist; then forwards to sidecar RPC;
+    = mainFrame, frame URL = one of the bundled shell URLs, and method in the fixed
+    21-method allowlist; then forwards to sidecar RPC;
+  - bounded JSON config/vars persistence for the UI (2 MiB cap, `0600` atomic
+    writes), `main` window commands, an https-only `intent-start` allowlist and an
+    app-origin-only `set-url` handler;
   - BrowserWindow icon uses the bundled `electron/animetv.png` asset (not the
     excluded `tools/` tree).
   - starts sidecar on `whenReady`, stops on `before-quit`, forwards `anesa-event`
@@ -283,7 +301,10 @@ Files: `electron/src/`
   - `/__view/*` serves only `GET`/`HEAD` from resolved and realpath-contained files
     under `app/src/main/assets/view/`, with MIME/type map, `nosniff`,
     `Referrer-Policy: no-referrer`, `Cache-Control: no-cache`, per-HTML CSP
-    (`main.html`, `ui/player.html`, strict default otherwise);
+    (`main.html`, `login/login.html`, `ui/player.html`, strict default otherwise);
+  - `/__proxy/<https target>` forwards `GET`/`POST`/`HEAD` (never navigations) to
+    the sidecar's `proxy_fetch`, passing only safe headers and a bounded body,
+    returning the status/content-type/binary body with `no-store`/`nosniff`;
   - `/__torrentstream/?url=...` accepts only `GET`/`HEAD` with target
     `http://127.0.0.1|localhost|[::1]|::1:<active streamPort>/stream/...` or
     `/attachment/...` with no query/hash/credentials, exact route regex, active
@@ -293,10 +314,11 @@ Files: `electron/src/`
   - every other request returns 404 with `no-store`/`nosniff`;
   - `viewRequest` resolves paths inside view root, rejects NUL/backslash/absolute/
     traversal, checks `realpath` containment and regular file.
-- `preload.js` — exposes `_JSAPI` only when `process.isMainFrame`; API limited to
-  `isElectron: true`, `anesaCall(method, params)` via `ipcRenderer.invoke`, and
-  `anesaOnEvent(cb)` returning unsubscribe. No raw `ipcRenderer`, Node or shell
-  exposure.
+- `preload.js` — exposes `_JSAPI` only when `process.isMainFrame`; API covers
+  bounded storage/vars, profiles, dns/SD settings, fullscreen/window commands,
+  display stubs, prompt/cast/voice/update stubs, `anesaCall(method, params)` via
+  `ipcRenderer.invoke`, and `anesaOnEvent(cb)` returning unsubscribe. No raw
+  `ipcRenderer`, Node or shell exposure.
 - `libs/common.js` — app origin `1.1.1.1`, user agent, path helpers and safe
   `/__view/` resolution.
 - `win/squirrel.js`, `win/args.js` — Windows installer shortcuts only.
@@ -308,10 +330,18 @@ Files: `electron/src/`
 
 Assets: `app/src/main/assets/view/`
 
-- `main.html` — minimal shell document loading only `/__view/torrent.css`,
-  `/__view/torrent.js`, preloaded local fonts (`firac.ttf`, `icon.woff2`), CSP
-  `default-src 'self'; script-src 'self'; style-src 'self'; ... object-src 'none';
-  base-uri 'none'; form-action 'none'`.
+- `main.html` — TV UI document loading `/__view/m.css`, `/__view/p.css`,
+  `/__view/torrent.css`, `/__view/qrcode.min.js`, `/__view/torrent.js` and
+  `/__view/m.js`, with preloaded local fonts (`firac.ttf`, `icon.woff2`) and a
+  same-origin CSP (`default-src 'self'; script-src 'self'; style-src 'self'
+  'unsafe-inline'; img-src 'self' data: blob:; ... object-src 'none'; base-uri
+  'none'; form-action 'none'`).
+- `m.js` / `m.css` / `p.css` — restored TV-style Home/Search/MyList/detail/player
+  UI. Remote AniList/MAL/AniSkip/ani.zip requests and remote images go through
+  `/__proxy/`; localStorage uses a `_JSAPI`-backed shim (Android DOM storage stays
+  off); provider/remote font/YouTube/update fetches are neutralized or stubbed.
+- `login/login.html` + `login/login.js` + styles — profile selector (optionally
+  `#pp=<n>` / `#appstart`) backed by `_JSAPI` storage and profile settings.
 - `torrent.js` — self-contained IIFE exposing `window.AnesaUI`,
   `window.__ANESA_CALLBACK`, `window.__ANESA_EVENT`, `window._KEYEV`; builds all DOM
   programmatically without injecting untrusted HTML; handles:
@@ -335,9 +365,9 @@ Assets: `app/src/main/assets/view/`
     from `torrent_tracks` with Off support, ASS/SSA sanitizing (alignment
     detection, stripping `{...}` override tags, `\N`/`\n`/`\h`, HTML escaping),
     active cue rendering with duration/fallback timing.
-- `ui/player.html`, `ui/player-config.js`, `ui/player.css`, `ui/player.js`,
-  `ui/video.min.js` — Electron player iframe for video.js. Player CSP allows
-  `'self'` scripts and inline styles (video.js), no remote sources; player accepts
+- `ui/player.html`, `ui/video.min.js` — Electron player iframe for video.js.
+  Player CSP allows `'self'` plus inline scripts/styles (the bundled player glue),
+  no remote sources; player accepts
   only same-origin `/__torrentstream/` proxy URLs or direct loopback HTTP URLs,
   maps container types (mp4/webm/m3u8), and exchanges JSON `{vcmd, val}` messages
   with the parent while the parent filters `e.source === iframe.contentWindow`.
@@ -384,6 +414,9 @@ Commands (`Core::dispatch`):
   fields (`source, title, link, magnet?, torrentUrl?, infoHash?, size, sizeBytes?,
   seeders?, leechers?, downloads?, category?, published?`), source `all|nyaa|
   animetosho`, limit 1..50 clamped.
+- `proxy_fetch {url, method?, headers?, body?}` → `{status, headers, bodyBase64}`;
+  https only, exact-host allowlist, `GET`/`POST`/`HEAD`, safe headers only, bounded
+  request/response bodies and every redirect hop revalidated.
 - `enable_cors {urls}` exists in core dispatch for allowlist validation but is not
   exposed in the Android or Electron UI allowlists.
 
@@ -428,9 +461,12 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
   - `nightly-build.yml`: push path filters cover `anesa-core/**`,
     `app/build.gradle`, Android manifest/java/res, view assets, `electron/**`,
     `package.json`, `package-lock.json`, `vendor/**`, and the workflow file. Jobs:
-    Rust unit + sidecar tests + JNI compile check; desktop matrix builds sidecar and
+    Rust unit + sidecar tests + JNI compile check; Android debug APK build
+    (arm64, SDK/NDK setup, no signing); desktop matrix builds sidecar and
     installers; Android release build with Rust targets + cargo-ndk + signing
-    secrets; release drafting on `Release:`/tag messages.
+    secrets; a `publish_release` job that collects the APK, Windows installer,
+    Linux deb/rpm and portable zips into the rolling draft `latest` release on
+    `Release:`/dispatch (update payloads are not published).
   - `windows-build.yml`: push/PR filters cover the same paths; x64/arm64 jobs run
     Rust tests, build sidecar for the target triple, package with electron-packager,
     verify the unpacked sidecar path, create portable zip and upload artifacts.
@@ -439,7 +475,11 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
 
 Completed locally:
 
-- Rust: `cargo test --lib` (70 passed, 3 ignored), sidecar integration tests
+- Restored UI integration: `cargo test --lib` (73 passed, 3 ignored),
+  `node --check` on `m.js`, `torrent.js`, login and Electron sources, and a
+  `javac` parse of the Android sources (only missing-SDK symbols, no syntax
+  errors; no Android SDK/Electron binary is installed here).
+- Rust: `cargo test --lib` (73 passed, 3 ignored), sidecar integration tests
   (2 passed, including watched-stdin parent-death exit), `cargo check --all-targets`,
   `cargo check --features jni --lib`, and release sidecar build (`npm run build-sidecar`).
 - Rust dependency hardening: `librqbit` uses
@@ -491,14 +531,14 @@ Remaining verification:
 | --- | --- |
 | Torrent peers/trackers reaching private/loopback networks | Loopback SOCKS5 egress filter + DoH-aware public resolver + P2P blocklist; UDP/non-HTTP trackers stripped; DHT/LSD off. |
 | Remote `.torrent` / discovery redirects to private hosts | Manual redirect loop with `validate_remote_fetch_url` on every hop, rustls client with redirects disabled, size caps. |
-| Renderer XSS / provider content hijack | Provider stack deleted; only bundled assets served; strict CSP; local fonts; no remote frames/scripts/styles; navigation locked to exact main URL. |
+| Renderer XSS / provider content hijack | Provider pages stay stubbed; only bundled assets served; strict same-origin CSP; local fonts; no remote frames/scripts/styles; navigation locked to main/login URLs; metadata proxy is exact-host allowlisted with bounded responses. |
 | Electron IPC abuse from compromised renderer | Main-frame + sender + exact URL validation, method allowlist, sandboxed renderer, preload main-frame only, permissions/downloads/popups/webviews denied. |
 | Sidecar hijack / binary replacement | Loopback bind + random bearer token + constant-time auth + strict binary ownership/executable checks + 0700 config/data dirs + 1 MiB limits. |
 | Orphaned sidecar / inherited Electron descriptors | Unix startup closes inherited non-stdio fds before runtime setup; `--watch-stdin` graceful exit on parent pipe EOF; verified no listeners remain after `SIGKILL` of the parent. |
 | Torrent peer ingress port | When `torrent_port == 0` (default), the BitTorrent peer listener binds `127.0.0.1:0` (loopback only); an explicitly configured port binds `0.0.0.0:<port>` (IPv4). Stream/API servers stay loopback-only, automatic UPnP is off, and only a user-triggered incoming probe temporarily maps ports/announces a test infohash. |
 | Local web pages probing loopback stream server | Per-session token in path + no wildcard CORS + loopback-only bind; Electron proxy only exposes active validated stream route; Android ExoPlayer only accepts pinned stream port/path. |
-| Android WebView file/asset traversal | Interceptor serves only `GET/HEAD /__view/*` with normalized segments and APK asset root; everything else 404s. |
-| Sideloaded partial UI / legacy assets | Old assets deleted in this change; package scripts ignore dev/build directories; asar verified in packaging test. |
+| Android WebView file/asset traversal | Interceptor serves `GET/HEAD /__view/*` with normalized segments and APK asset root, plus non-navigation `/__proxy/` calls; everything else 404s. |
+| Sideloaded partial UI / legacy assets | UI restored from a pinned commit; provider hosts and updater artifacts stay removed; package scripts ignore dev/build directories; asar verified in packaging test. |
 | Toolchain/dependency supply chain | Electron upgraded to 45.8.2; lockfile-pinned `npm ci`; `npm audit` clean; local compatibility shims locked to exact npm packages; vendor excluded from packaged asar and pack scripts allowlist only the runtime dependency closure. |
 | Android API 22–23 cleartext fallback | Only loopback stream validation exists in native player; WebView origin is local served HTTPS and cannot navigate externally; network_security_config restricts API 24+ to loopback. |
 

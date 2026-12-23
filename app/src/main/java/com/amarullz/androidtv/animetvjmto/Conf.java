@@ -1,6 +1,6 @@
 package com.amarullz.androidtv.animetvjmto;
 
-/** Constants shared by the torrent-only Android shell. */
+/** Constants shared by the Android UI shell. */
 public final class Conf {
   public static final String DOMAIN = "1.1.1.1";
 

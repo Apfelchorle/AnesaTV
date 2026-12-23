@@ -5,19 +5,24 @@
 //! Electron sidecar both talk to it through the same JSON dispatch method, so
 //! the command contract and validation live in one place.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+use url::Url;
 
 use crate::discover;
 use crate::events::EVENT_TORRENT_SUBTITLE;
 use crate::net::NetState;
 use crate::security::{
-    validate_download_dir, validate_infohash, validate_remote_fetch_url,
-    validate_torrent_identifier,
+    validate_download_dir, validate_infohash, validate_proxy_fetch_url,
+    validate_remote_fetch_url, validate_torrent_identifier,
 };
 use crate::settings::SettingsState;
 use crate::torrent::{
@@ -406,6 +411,22 @@ impl Core {
                 let results = discover::search(&clients.proxy, &source, &query, limit).await?;
                 to_json(results)
             }
+            "proxy_fetch" => {
+                let raw_url = req_str(&params, &["url"])?;
+                let url = validate_proxy_fetch_url(&raw_url)?;
+                let method = proxy_method(&params)?;
+                let headers = proxy_request_headers(params.get("headers"))?;
+                let body = opt_str(&params, &["body"])?.unwrap_or_default();
+                if body.len() > MAX_PROXY_REQUEST_BODY {
+                    return Err("Proxy request body is too large".into());
+                }
+                if !body.is_empty() && method != Method::POST {
+                    return Err("Only POST requests may include a body".into());
+                }
+                let clients = self.net.clients();
+                let response = proxy_fetch(&clients.proxy, url, method, headers, body).await?;
+                to_json(response)
+            }
             other => Err(format!("Unknown method: {other}")),
         }
     }
@@ -459,6 +480,170 @@ fn emit_subtitle_cue(
         event: EVENT_TORRENT_SUBTITLE.to_string(),
         payload,
     });
+}
+
+/// Renderer metadata/image proxy limits.
+const MAX_PROXY_REQUEST_BODY: usize = 1024 * 1024;
+const MAX_PROXY_RESPONSE_BODY: usize = 16 * 1024 * 1024;
+const MAX_PROXY_REDIRECTS: usize = 5;
+const MAX_PROXY_HEADER_BYTES: usize = 8 * 1024;
+
+/// Request headers the renderer may forward through the metadata proxy.
+const PROXY_REQUEST_HEADERS: &[&str] = &[
+    "accept",
+    "content-type",
+    "authorization",
+    "x-mal-client-id",
+];
+
+/// Response headers returned to the renderer; everything else is dropped.
+const PROXY_RESPONSE_HEADERS: &[&str] =
+    &["content-type", "cache-control", "etag", "last-modified"];
+
+#[derive(Debug, Serialize)]
+struct ProxyFetchResponse {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    #[serde(rename = "bodyBase64")]
+    body_base64: String,
+}
+
+fn proxy_method(params: &Value) -> Result<Method, String> {
+    let raw = opt_str(params, &["method"])?.unwrap_or_else(|| "GET".into());
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "GET" => Ok(Method::GET),
+        "POST" => Ok(Method::POST),
+        "HEAD" => Ok(Method::HEAD),
+        other => Err(format!("Unsupported proxy method: {other}")),
+    }
+}
+
+/// Keep only the metadata headers the UI legitimately needs, dropping
+/// cookies, origin/referer, custom transport headers and anything unknown.
+fn proxy_request_headers(raw: Option<&Value>) -> Result<Vec<(HeaderName, HeaderValue)>, String> {
+    let Some(value) = raw else {
+        return Ok(Vec::new());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| "Invalid proxy headers".to_string())?;
+    let mut selected = BTreeMap::new();
+    let mut total = 0usize;
+    for (name, value) in object {
+        let name = name.to_ascii_lowercase();
+        if !PROXY_REQUEST_HEADERS.contains(&name.as_str()) {
+            continue;
+        }
+        let text = value
+            .as_str()
+            .ok_or_else(|| format!("Invalid proxy header: {name}"))?;
+        if text.contains('\r') || text.contains('\n') {
+            return Err("Invalid proxy header value".into());
+        }
+        total += name.len() + text.len();
+        if total > MAX_PROXY_HEADER_BYTES {
+            return Err("Proxy headers are too large".into());
+        }
+        selected.insert(name, text.to_string());
+    }
+    let mut headers = Vec::with_capacity(selected.len());
+    for (name, value) in selected {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "Invalid proxy header name".to_string())?;
+        let header_value =
+            HeaderValue::from_str(&value).map_err(|_| "Invalid proxy header value".to_string())?;
+        headers.push((header_name, header_value));
+    }
+    Ok(headers)
+}
+
+/// Fetch one allowlisted URL for the renderer, following redirects manually
+/// so every hop is revalidated. Returns a binary-safe response.
+async fn proxy_fetch(
+    client: &reqwest::Client,
+    mut url: Url,
+    mut method: Method,
+    mut headers: Vec<(HeaderName, HeaderValue)>,
+    body: String,
+) -> Result<ProxyFetchResponse, String> {
+    let mut body = if body.is_empty() { None } else { Some(body) };
+    for _ in 0..=MAX_PROXY_REDIRECTS {
+        let mut request = client.request(method.clone(), url.clone());
+        for (name, value) in &headers {
+            request = request.header(name.clone(), value.clone());
+        }
+        if let Some(data) = body.as_ref() {
+            request = request.body(data.clone());
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| format!("Proxy fetch failed: {error}"))?;
+        let status = response.status();
+        if status.is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "Redirect without Location".to_string())?;
+            let previous_host = url.host_str().map(str::to_string);
+            url = url
+                .join(location)
+                .map_err(|error| format!("Invalid redirect: {error}"))?;
+            url = validate_proxy_fetch_url(url.as_str())?;
+            // Never carry credentials or a request body to a different host.
+            if url.host_str() != previous_host.as_deref() {
+                headers.retain(|(name, _)| *name == reqwest::header::ACCEPT);
+                body = None;
+            }
+            // Browser semantics: 303 becomes GET (HEAD stays HEAD), and
+            // 301/302 turn POST into a bodiless GET.
+            if status == StatusCode::SEE_OTHER {
+                if method != Method::HEAD {
+                    method = Method::GET;
+                }
+                body = None;
+            } else if matches!(status, StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND)
+                && method == Method::POST
+            {
+                method = Method::GET;
+                body = None;
+            }
+            continue;
+        }
+        let mut out_headers = BTreeMap::new();
+        for name in PROXY_RESPONSE_HEADERS {
+            if let Some(value) = response.headers().get(*name) {
+                if let Ok(text) = value.to_str() {
+                    out_headers.insert((*name).to_string(), text.to_string());
+                }
+            }
+        }
+        if let Some(length) = response.content_length() {
+            if length > MAX_PROXY_RESPONSE_BODY as u64 {
+                return Err("Proxy response is too large".into());
+            }
+        }
+        let mut response = response;
+        let mut collected = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("Failed to read proxy response: {error}"))?
+        {
+            if collected.len() + chunk.len() > MAX_PROXY_RESPONSE_BODY {
+                return Err("Proxy response is too large".into());
+            }
+            collected.extend_from_slice(&chunk);
+        }
+        let body_base64 = base64::engine::general_purpose::STANDARD.encode(&collected);
+        return Ok(ProxyFetchResponse {
+            status: status.as_u16(),
+            headers: out_headers,
+            body_base64,
+        });
+    }
+    Err("Too many redirects".into())
 }
 
 /// Upper bound for a `.torrent` file fetched over HTTP.
@@ -689,6 +874,37 @@ mod tests {
                 .await
                 .is_err()
         );
+        // proxy_fetch rejects bad targets/methods before any network access.
+        assert!(core
+            .dispatch("proxy_fetch", json!({ "url": "http://graphql.anilist.co/" }))
+            .await
+            .is_err());
+        assert!(core
+            .dispatch("proxy_fetch", json!({ "url": "https://example.com/" }))
+            .await
+            .is_err());
+        assert!(core
+            .dispatch(
+                "proxy_fetch",
+                json!({ "url": "https://graphql.anilist.co/", "method": "PUT" })
+            )
+            .await
+            .is_err());
+        assert!(core
+            .dispatch(
+                "proxy_fetch",
+                json!({ "url": "https://graphql.anilist.co/", "body": "x" })
+            )
+            .await
+            .is_err());
+        assert!(core
+            .dispatch("proxy_fetch", json!({
+                "url": "https://graphql.anilist.co/",
+                "method": "POST",
+                "body": "x".repeat(MAX_PROXY_REQUEST_BODY + 1)
+            }))
+            .await
+            .is_err());
         assert!(core
             .dispatch("set_download_dir", json!({ "path": "relative" }))
             .await
@@ -738,6 +954,138 @@ mod tests {
         let settings2 = core2.dispatch("get_settings", json!({})).await.unwrap();
         assert_eq!(settings2["torrentSettings"]["maxConns"], 30);
         let _ = std::fs::remove_dir_all(config.parent().unwrap());
+    }
+
+    #[test]
+    fn proxy_helpers_validate_inputs() {
+        assert_eq!(proxy_method(&json!({})).unwrap(), Method::GET);
+        assert_eq!(proxy_method(&json!({ "method": "post" })).unwrap(), Method::POST);
+        assert_eq!(proxy_method(&json!({ "method": "HEAD" })).unwrap(), Method::HEAD);
+        assert!(proxy_method(&json!({ "method": "PUT" })).is_err());
+        assert!(proxy_method(&json!({ "method": 1 })).is_err());
+
+        let headers = proxy_request_headers(Some(&json!({
+            "Accept": "application/json",
+            "Cookie": "session=1",
+            "Content-Type": "application/json",
+            "Origin": "https://evil.example"
+        })))
+        .unwrap();
+        let names: Vec<String> = headers
+            .iter()
+            .map(|(name, _)| name.as_str().to_string())
+            .collect();
+        assert_eq!(names, vec!["accept", "content-type"]);
+
+        assert!(proxy_request_headers(Some(&json!({ "Accept": "ok\r\nInjected: 1" }))).is_err());
+        assert!(proxy_request_headers(Some(&json!({ "Accept": "x".repeat(MAX_PROXY_HEADER_BYTES) })))
+            .is_err());
+        assert!(proxy_request_headers(Some(&json!({ "Accept": 1 }))).is_err());
+        assert!(proxy_request_headers(Some(&json!("nope"))).is_err());
+    }
+
+    #[tokio::test]
+    async fn proxy_fetch_returns_binary_response_and_revalidates_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                if request.starts_with("GET /redirect") {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/private\r\n\
+                              Content-Length: 0\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                } else if request.starts_with("POST /post") {
+                    assert!(request.ends_with("x=1"));
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await
+                        .unwrap();
+                } else {
+                    assert!(request
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer test"));
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\
+                              Cache-Control: max-age=60\r\nSet-Cookie: session=1\r\n\
+                              Content-Length: 3\r\n\r\n\x01\x02\x03",
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut headers = Vec::new();
+        headers.push((
+            HeaderName::from_static("authorization"),
+            HeaderValue::from_static("Bearer test"),
+        ));
+
+        let response = proxy_fetch(
+            &client,
+            Url::parse(&format!("http://{addr}/img")).unwrap(),
+            Method::GET,
+            headers.clone(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.headers.get("content-type").map(String::as_str),
+            Some("image/png")
+        );
+        assert_eq!(
+            response.headers.get("cache-control").map(String::as_str),
+            Some("max-age=60")
+        );
+        assert!(!response.headers.contains_key("set-cookie"));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&response.body_base64)
+                .unwrap(),
+            vec![1, 2, 3]
+        );
+
+        // A redirect to a non-allowlisted http host is rejected before it is
+        // followed.
+        let redirect = proxy_fetch(
+            &client,
+            Url::parse(&format!("http://{addr}/redirect")).unwrap(),
+            Method::GET,
+            headers,
+            String::new(),
+        )
+        .await;
+        assert!(redirect.is_err());
+
+        let posted = proxy_fetch(
+            &client,
+            Url::parse(&format!("http://{addr}/post")).unwrap(),
+            Method::POST,
+            Vec::new(),
+            "x=1".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(posted.status, 200);
+        server.await.unwrap();
     }
 
     #[test]

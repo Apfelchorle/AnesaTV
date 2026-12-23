@@ -17,8 +17,8 @@ import android.view.WindowManager;
 import androidx.annotation.NonNull;
 
 /**
- * Main Activity hosting the torrent-first shell and forwarding TV remote keys
- * to the WebView UI.
+ * Main Activity hosting the TV-style UI and forwarding TV remote keys to the
+ * WebView.
  */
 public class MainActivity extends Activity {
   private static final String TAG = "ATVLOG";

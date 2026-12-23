@@ -15,7 +15,7 @@
  *______________________________________________________________________________
  *
  * Filename    : common.js
- * Description : Shared app paths/constants for the torrent-first shell
+ * Description : Shared app paths/constants for the AnimeTV UI shell
  *
  */
 const { app } = require("electron");

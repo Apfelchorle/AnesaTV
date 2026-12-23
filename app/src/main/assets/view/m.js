@@ -1,5 +1,21 @@
 /* Body */
 const body=document.body;
+
+/* Storage shim: the locked WebView keeps DOM storage disabled, so the TV UI
+   persists its small key/value state through the _JSAPI bridge instead. */
+var _LS=(function(){
+  return {
+    getItem:function(key){
+      try{ return _JSAPI.storeGet(key,null); }catch(e){ return null; }
+    },
+    setItem:function(key,value){
+      try{ _JSAPI.storeSet(key,value+''); }catch(e){}
+    },
+    removeItem:function(key){
+      try{ _JSAPI.storeDel(key); }catch(e){}
+    }
+  };
+})();
 /* const _DNS="9anime.to"; */
 const __DNS=('_JSAPI' in window)?_JSAPI.dns():"1.1.1.1";
 const __SD=('_JSAPI' in window)?_JSAPI.getSd():1;
@@ -3985,9 +4001,36 @@ function $ap(uri, cb, hdr){
   return $a("/__proxy/"+uri,cb, hdr);
 }
 
-/* Images load directly from their source (same approach as Anesa). */
+/* Remote images are fetched by the Rust core through the same-origin
+   /__proxy/ route; local, relative, data: and blob: URLs stay untouched. */
+function $proxyimg(src){
+  if (!src || typeof src !== 'string'){
+    return src;
+  }
+  var s=src.trim();
+  if (s.substring(0,5)==='data:' || s.substring(0,5)==='blob:'){
+    return s;
+  }
+  if (s.substring(0,2)==='//'){
+    if (s.indexOf('//'+__DNS)===0){
+      return s;
+    }
+    return '/__proxy/https:'+s;
+  }
+  if (s.substring(0,1)==='/'){
+    return s;
+  }
+  if (s.substring(0,8)==='https://' || s.substring(0,7)==='http://'){
+    if (s.indexOf('https://'+__DNS)===0){
+      return s;
+    }
+    return '/__proxy/'+s;
+  }
+  return s;
+}
+
 function $imgnl(src, maxw){
-  return src;
+  return $proxyimg(src);
 }
 
 /* proxy image */
@@ -4003,18 +4046,18 @@ function $img(src){
   // if (src.indexOf('/hqdefault.jpg')>0){
   //   src=src.replace('/hqdefault.jpg','/maxresdefault.jpg');
   // }
-  return src;
+  return $proxyimg(src);
 }
 function $aimg(cvi){
   if (cvi.large){
-    return cvi.large;
+    return $proxyimg(cvi.large);
   }
-  return cvi.medium;
+  return $proxyimg(cvi.medium);
 }
 
 function $imgcdn(src){
   try{
-    return src.replace('@100.jpg','.jpg');
+    return $proxyimg(src.replace('@100.jpg','.jpg'));
   }catch(e){}
   return src;
 }
@@ -4402,7 +4445,7 @@ const _API={
     }
     _API.fullscreenEl=$n('c','electron-fullscreen',null,$('animetv'),'');
     /* set kiosk */
-    if (_JSAPI.varGet("kiosk","0")){
+    if (toInt(_JSAPI.varGet("kiosk","0"))>0){
       _API.fullscreenEl.style.display='none';
     }
     else{
@@ -4553,46 +4596,20 @@ const _API={
   
   html_class:'',
 
-  wallpaper_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/wallpaper/',
+  /* Wallpapers are not bundled; only local/current images are offered. */
+  wallpaper_base:'',
   wallpaper_data:[],
   wallpaper_list:function(cb){
-    if (_API.wallpaper_data.length>0){
-      cb(_API.wallpaper_data.length);
-      return;
-    }
-    $ap(_API.wallpaper_base+'wallpaper.json',function(v){
-      if (v.ok){
-        try{
-          var wd=JSON.parse(v.responseText);
-          if (wd.length>0){
-            _API.wallpaper_data=JSON.parse(v.responseText);
-          }
-        }catch(e){}
-      }
-      cb(_API.wallpaper_data.length);
-    });
+    cb(0);
   },
 
   rplustxt:"R+",
 
-  ppic_base:'https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/ppic/',
+  /* Profile pictures come from AniList/MAL or the bundled placeholder. */
+  ppic_base:'',
   ppic_data:[],
   ppic_list:function(cb){
-    if (_API.ppic_data.length>0){
-      cb(_API.ppic_data.length);
-      return;
-    }
-    $ap(_API.ppic_base+'ppic.json',function(v){
-      if (v.ok){
-        try{
-          var wd=JSON.parse(v.responseText);
-          if (wd.length>0){
-            _API.ppic_data=JSON.parse(v.responseText);
-          }
-        }catch(e){}
-      }
-      cb(_API.ppic_data.length);
-    });
+    cb(0);
   },
 
   /*** THEMES ***/
@@ -4620,11 +4637,12 @@ const _API={
   },
 
   bgimg_update:function(){
-    if (pb.cfg_data.bgimg.src){
-      var main_url = _API.wallpaper_base+pb.cfg_data.bgimg.src;
-      if (pb.cfg_data.bgimg.src.startsWith("https://")){
-        main_url=pb.cfg_data.bgimg.src;
-      }
+    var bg=pb.cfg_data.bgimg.src;
+    var main_url='';
+    if (bg){
+      main_url=(bg.startsWith("https://")||bg.startsWith("/"))?bg:'';
+    }
+    if (main_url){
       $('animebg').style.backgroundImage='url('+$imgnl(main_url, screen.width>screen.height?screen.width:screen.height)+')';
       $('animebg').className='';
     }
@@ -5124,6 +5142,10 @@ const _API={
 
   nightly_oncheck:false,
   checkNightly(){
+    _API.showToast("Updates are disabled in this build");
+    return;
+    /* Remote update feed is intentionally unavailable. */
+    // eslint-disable-next-line no-unreachable
     if (_API.nightly_oncheck || _JSAPI.isOnUpdate()){
       return;
     }
@@ -6440,9 +6462,9 @@ const _API={
   },
 
   /* Fetch animetv-info last message */
-  discord_info_url:"https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/home-info.json",
   discordFetch:function(cb){
-    $ap(_API.discord_info_url+"?"+$tick(), cb);
+    /* Announcement feed is not available in the locked UI. */
+    cb({ok:false});
   }
 };
 
@@ -6480,7 +6502,7 @@ const list={
     }
   },
   load_storage:function(name){
-    var itm=localStorage.getItem(list.store_name(name));
+    var itm=_LS.getItem(list.store_name(name));
     if (itm){
       var j=JSON.parse(itm);
       if (('detail' in j)&&('list' in j)){
@@ -6490,7 +6512,7 @@ const list={
     return {detail:{},list:[]};
   },
   save:function(o,name){
-    localStorage.setItem(list.store_name(name),JSON.stringify(o));
+    _LS.setItem(list.store_name(name),JSON.stringify(o));
   },
   del:function(o,id){
     var pos=o.list.indexOf(id);
@@ -6593,12 +6615,6 @@ const vtt={
     rmel('preload1');
     rmel('preload2');
     rmel('link');
-    console.warn('Font Family: '+ff);
-    if (ff in vtt.google_font_family){
-      vtt.font_family_el['preload1']=$n('link','',{'href':'https://fonts.googleapis.com','rel':'preconnect'},document.head,'');
-      vtt.font_family_el['preload2']=$n('link','',{'href':'https://fonts.gstatic.com','rel':'preconnect','crossorigin':'crossorigin'},document.head,'');
-      vtt.font_family_el['link']=$n('link','',{'href':vtt.google_font_family[ff],'rel':'stylesheet'},document.head,'');
-    }
   },
   sel:0,
   substyle:0,
@@ -6606,17 +6622,6 @@ const vtt={
     'english','portuguese (brazil)','spanish (latin_america)',
     'Spanish','Arabic','French','German','Italian','Russian'
   ],
-  google_font_family:{
-    'proportional':'https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap',
-    'itim':'https://fonts.googleapis.com/css2?family=Itim&display=swap',
-    'salsa':'https://fonts.googleapis.com/css2?family=Salsa&display=swap',
-    'outfit':'https://fonts.googleapis.com/css2?family=Outfit:wght@100..900&display=swap',
-    'merriweather':'https://fonts.googleapis.com/css2?family=Merriweather:wght@300;400;700;900&display=swap',
-    'cantora_one':'https://fonts.googleapis.com/css2?family=Cantora+One&display=swap',
-    'open_sans':'https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,300..800;1,300..800&display=swap',
-    'ruluko':'https://fonts.googleapis.com/css2?family=Ruluko&display=swap',
-    'comic_neue':'https://fonts.googleapis.com/css2?family=Comic+Neue:ital,wght@0,300;0,400;0,700;1,300;1,400;1,700&display=swap',
-  },
   style_type:[
     'Font Type',
     'Font Size',
@@ -7021,35 +7026,12 @@ const vtt={
     }
   },
   translate_text:function(text, lang, cb){
-    var translate_url='https://translate.google.com/m?tl='+
-      lang+'&sl=en&q='+encodeURIComponent(text);
-    $ap(translate_url,function(r){
-      if (r.ok){
-        try{
-          var l=new DOMParser().parseFromString(r.responseText,'text/html');
-          var rc=l.querySelector('div.result-container');
-          var txts=rc?(rc.textContent+''):'';
-
-          /* Fix space on tags xd */
-          txts=txts.replace(/\< /g,"<");
-          txts=txts.replace(/\< /g,"<");
-          txts=txts.replace(/\< /g,"<");
-          txts=txts.replace(/\<\/ /g,"</");
-          txts=txts.replace(/\<\/ /g,"</");
-          txts=txts.replace(/\<\/ /g,"</");
-          txts=txts.replace(/\ >/g,">");
-          txts=txts.replace(/\ >/g,">");
-          txts=txts.replace(/\ >/g,">");
-          try{
-            cb(txts);
-          }catch(e){}
-          return;
-        }
-        catch(e){
-        }
-      }
-      cb(null);
-    });
+    /* No remote translation host is reachable from the locked UI. */
+    if (!vtt.translate_warned){
+      vtt.translate_warned=true;
+      try{ _API.showToast("Subtitle translation is unavailable"); }catch(e){}
+    }
+    cb(null);
   },
   translate_chunk:function(timelines, lang, chunk, delay){
     setTimeout(function(){
@@ -7710,7 +7692,7 @@ const pb={
     nonjapan:false,
     alisthomess:true,
     alisthqbanner:false,
-    trailer:1,
+    trailer:0,
     server:0,
     scale:0,
     lang:'',
@@ -7733,10 +7715,10 @@ const pb={
   cfg_load:function(){
     var itm=_JSAPI.storeGet(_API.user_prefix+'pb_cfg',"");
     if (itm==""){
-        itm=localStorage.getItem(_API.user_prefix+'pb_cfg');
+        itm=_LS.getItem(_API.user_prefix+'pb_cfg');
         if (itm){
             _JSAPI.storeSet(_API.user_prefix+'pb_cfg',itm);
-            localStorage.removeItem(_API.user_prefix+'pb_cfg');
+            _LS.removeItem(_API.user_prefix+'pb_cfg');
         }
     }
     if (itm){
@@ -7924,7 +7906,7 @@ const pb={
     pb.cfg_data.mirrorserver=0;
     
     
-    pb.cfg_data.trailer=1;
+    pb.cfg_data.trailer=0;
     pb.cfg_data.server=0;
     pb.cfg_data.animation=0;
     pb.cfg_data.uifontsize=2;
@@ -8436,6 +8418,82 @@ const pb={
       pb.skipauto_update(0);
     }
   },
+  aniskip_loading:false,
+  aniskip_cache:{},
+  /* Fetch OP/ED ranges from AniSkip through the same-origin proxy. */
+  aniskip_load:function(){
+    try{
+      if (!pb.data || !pb.data.idMal){
+        return;
+      }
+      var ep=0;
+      try{
+        ep=pb.data.ep[pb.data.epactive].ep;
+      }catch(e){}
+      if (!ep){
+        return;
+      }
+      var key=pb.data.idMal+'_'+ep;
+      if (key in pb.aniskip_cache){
+        pb.aniskip_apply(pb.aniskip_cache[key]);
+        return;
+      }
+      if (pb.aniskip_loading){
+        return;
+      }
+      pb.aniskip_loading=true;
+      var req=$ap('https://api.aniskip.com/v2/skip-times/'+pb.data.idMal+'/'+ep+
+        '?episodeLength=0&types%5B%5D=ed&types%5B%5D=mixed-ed&types%5B%5D=mixed-op&types%5B%5D=op&types%5B%5D=recap',
+        function(r){
+          pb.aniskip_loading=false;
+          var results=null;
+          if (r.ok){
+            try{
+              var j=JSON.parse(r.responseText);
+              if (j && j.found && j.results){
+                results=j.results;
+              }
+            }catch(e){}
+          }
+          pb.aniskip_cache[key]=results;
+          if (pb.data && ((pb.data.idMal+'_'+ep)==key)){
+            pb.aniskip_apply(results);
+          }
+        });
+      try{
+        req.timeout=5000;
+      }catch(e){}
+    }catch(e){}
+  },
+  aniskip_apply:function(results){
+    if (!pb.data || !results){
+      return;
+    }
+    if (!pb.data.skip || !pb.data.skip.length){
+      pb.data.skip=[[0,0],[0,0]];
+    }
+    for (var i=0;i<results.length;i++){
+      var res=results[i];
+      var iv=res.interval||{};
+      var st=parseFloat(iv.startTime);
+      var en=parseFloat(iv.endTime);
+      if (!(en>st)){
+        continue;
+      }
+      var t=(res.skipType+'');
+      if (t=='op' || t=='mixed-op'){
+        if (pb.data.skip[0][1]<=pb.data.skip[0][0] || st<pb.data.skip[0][0]){
+          pb.data.skip[0]=[st,en];
+        }
+      }
+      else if (t=='ed' || t=='mixed-ed'){
+        pb.data.skip[1]=[st,en];
+      }
+    }
+    if (pb.vid_stat && pb.vid_stat.duration>0){
+      pb.setskip_track(1);
+    }
+  },
   setskip_track:function(haveduration){
     /* Check Skip Data */
     pb.pb_track_skip1.style.left=
@@ -8443,15 +8501,16 @@ const pb={
     pb.pb_track_skip2.style.left=
     pb.pb_track_skip2.style.width='0';
     if (haveduration){
+      var skips=(pb.data && pb.data.skip)?pb.data.skip:[];
       var tsk=[
         pb.pb_track_skip1,
         pb.pb_track_skip2
       ];
       var cd=pb.vid_stat.duration;
       if (cd>0){
-        for (var i=0;(i<pb.data.skip.length) && (i<2);i++){
-          var l=(pb.data.skip[i][0] / cd) * 100.0;
-          var r=(pb.data.skip[i][1] / cd) * 100.0;
+        for (var i=0;(i<skips.length) && (i<2);i++){
+          var l=(skips[i][0] / cd) * 100.0;
+          var r=(skips[i][1] / cd) * 100.0;
           tsk[i].style.left=l+"%";
           tsk[i].style.width=(r-l)+"%";
         }
@@ -8655,9 +8714,10 @@ const pb={
       var sk=0;
       var skid=0;
       var ct=pb.vid_stat.pos;
-      for (var i=0;i<pb.data.skip.length;i++){
-          if ((pb.data.skip[i][0]<ct)&&(pb.data.skip[i][1]>ct)){
-              sk=pb.data.skip[i][1]+1;
+      var skips=(pb.data && pb.data.skip)?pb.data.skip:[];
+      for (var i=0;i<skips.length;i++){
+          if ((skips[i][0]<ct)&&(skips[i][1]>ct)){
+              sk=skips[i][1]+1;
               skid=i;
           }
       }
@@ -12252,7 +12312,11 @@ const pb={
     pb.sel_quality=pb.cfgquality_name[pb.cfg_data.quality];
 
     $('home').style.display=$('search').style.display='none';
+    if (!pb.data.skip || !pb.data.skip.length){
+      pb.data.skip=[[0,0],[0,0]];
+    }
     pb.setskip_track(0);
+    pb.aniskip_load();
     pb.updateStreamTypeInfo();
 
     pb.menus=[
@@ -12260,7 +12324,7 @@ const pb={
       pb.pb_settings,
       pb.pb_tracks
     ];
-    pb.pb.style.backgroundImage='url('+(pb.data.banner?pb.data.banner:pb.data.poster)+')';
+    pb.pb.style.backgroundImage='url('+$img(pb.data.banner?pb.data.banner:pb.data.poster)+')';
     //, url('+(pb.data.banner?pb.data.banner:pb.data.poster)+')';
 
     /* META */
@@ -12677,10 +12741,10 @@ const pb={
           }
         }catch(e){}
         if (d.banner){
-          pb.pb.style.backgroundImage='url('+(d.banner)+')';
+          pb.pb.style.backgroundImage='url('+$img(d.banner)+')';
         }
         else if (d.poster){
-          pb.pb.style.backgroundImage='url('+(d.poster)+')';
+          pb.pb.style.backgroundImage='url('+$img(d.poster)+')';
         }
       }
     }
@@ -13574,7 +13638,7 @@ const home={
         me.onload=function(){
           this.classList.add('loaded');
         };
-        me.src=fallback;
+        me.src=$img(fallback);
         return;
       }
       bannerCacher.get(id+'',function(im){
@@ -13584,12 +13648,12 @@ const home={
         if (im){
           me.onerror=function(){
             this.onerror=null;
-            me.src=fallback;
+            me.src=$img(fallback);
           };
-          me.src=im;
+          me.src=$img(im);
         }
         else{
-          me.src=fallback;
+          me.src=$img(fallback);
         }
       });
     }
@@ -14229,20 +14293,15 @@ const home={
       ];
     }
     else{
-      // wave & anix
-      homepage=[
-        ["recent",'/ajax/home/items?name=sub-updates&page=', "Recently Updated", true],
-        ["dub",'/ajax/home/items?name=dub-updates&page=', "Latest Dub", true],
-        ["all",'/ajax/home/items?name=all-updates&page=', "All Updated", false],
-        ["chinese",'/ajax/home/items?name=china-updates&page=', "Chinese Update", false]
-      ];
+      /* Provider home feeds are stubbed; AniList lists below are the default. */
+      homepage=[];
     }
 
     homepage.push(
       ["alrecent",function(el){
         el._atype='recently';
         home.recent_init(el, _MAL.allist_list_loader);
-      }, __SD8?"Recently Released":"Recently Released - AniList", __SD8]
+      }, __SD8?"Recently Released":"Recently Released - AniList", true]
     );
 
     homepage.push(
@@ -14269,7 +14328,7 @@ const home={
           );
         },
         "AniList Tabbed List",
-        __SD7||__SD8
+        true
       ]
     );
     homepage.push(
@@ -14635,20 +14694,13 @@ const home={
     me:null,
     ppimgv:function(uid){
       var usr=home.profiles.find(uid,false);
-      if (usr){
-        if (usr.im){
-          return usr.im;
-        }
-        return _API.ppic_base+'pic/'+(usr.i)+'.png';
+      if (usr && usr.im){
+        return usr.im;
       }
-      return _API.ppic_base+"pic/0.png";
+      return '/__view/noimg.jpg';
     },
     ppimg:function(uid){
-      var pp=home.profiles.ppimgv(uid);
-      if (pp.indexOf(_API.ppic_base)>-1){
-        return $imgnl(pp,128);
-      }
-      return pp;
+      return $imgnl(home.profiles.ppimgv(uid),128);
     },
     ppname:function(uid){
       var usr=home.profiles.find(uid,false);
@@ -16713,7 +16765,7 @@ const home={
     src:{
       cfg:{
         mute:false,
-        anilist:false
+        anilist:true
       },
       keyword:$('search_kw'),
       keyboard:$('search_keyboard'),
@@ -17432,7 +17484,7 @@ const home={
         }
         else if (arg.genre){
           home.search.srcgenre=arg.genre;
-          home.search.noanilist=__SD7||__SD8?false:true;
+          home.search.noanilist=false;
         }
       }
 
@@ -18322,10 +18374,10 @@ const _MAL={
   init:function(){
     var maldata=_JSAPI.storeGet(_API.user_prefix+"mal_auth","");
     if (maldata==""){
-        maldata=localStorage.getItem(_API.user_prefix+"mal_auth");
+        maldata=_LS.getItem(_API.user_prefix+"mal_auth");
         if (maldata){
             _JSAPI.storeSet(_API.user_prefix+"mal_auth",maldata);
-            localStorage.removeItem(_API.user_prefix+"mal_auth");
+            _LS.removeItem(_API.user_prefix+"mal_auth");
         }
     }
     // console.log("MAL-INIT: "+maldata);
@@ -18393,7 +18445,9 @@ const _MAL={
       xhttp.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
       xhttp.send(dat);
     }
-    xhttp.send();
+    else{
+      xhttp.send();
+    }
   },
   alreq:function(q, vars, cb, notoken, retry){
     if (!retry){
@@ -19963,7 +20017,7 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
 
       hl._content=$n('div','alsd_content',null,hl,'');
       var trailer_avail=false;
-      if (d.trailer){
+      if (d.trailer && pb.cfg_data.trailer>0){
         if (d.trailer.site=="youtube"){
           hl._initTrailer=function(){
             if (!hl._trailer){
@@ -20003,7 +20057,7 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
             vimg=im;
           }
           if (vimg){
-            banner_div.style.backgroundImage='url('+vimg+')';
+            banner_div.style.backgroundImage='url('+$img(vimg)+')';
             banner_div.style.display='';
           }
         });
@@ -20944,7 +20998,7 @@ const listOrder={
         itm=_JSAPI.storeGet(listOrder.store.name(name),"")
       }
       else{
-        itm=localStorage.getItem(listOrder.store.name(name));
+        itm=_LS.getItem(listOrder.store.name(name));
       }
       if (itm){
         try{
@@ -20959,7 +21013,7 @@ const listOrder={
         _JSAPI.storeSet(listOrder.store.name(name),JSON.stringify(val));
       }
       else{
-        localStorage.setItem(listOrder.store.name(name),JSON.stringify(val));
+        _LS.setItem(listOrder.store.name(name),JSON.stringify(val));
       }
     }
   },
@@ -22017,6 +22071,10 @@ const touchHelper={
       });
     }
     window._ELECTRON_CHECK_UPDATE=function(ismenu){
+      _API.showToast("Updates are disabled in this build");
+      return;
+      /* Remote update feed is intentionally unavailable. */
+      // eslint-disable-next-line no-unreachable
       _JSAPI.storeSet('__noautoupdate','0');
       $ap('https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/server.json',function(r){
         if (r.ok){

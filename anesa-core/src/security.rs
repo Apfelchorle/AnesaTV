@@ -20,6 +20,21 @@ const ALLOWED_EXTERNAL_HOSTS: &[&str] = &[
     "kitsu.app",
 ];
 
+/// Exact hosts the renderer may reach through the `proxy_fetch` RPC.
+///
+/// The UI is served from a strict same-origin CSP, so metadata APIs and the
+/// cover images they return are fetched by the Rust core instead. Keep this an
+/// exact-host list: no wildcards, no subdomains, no provider or app hosts.
+const PROXY_FETCH_HOSTS: &[&str] = &[
+    "graphql.anilist.co",
+    "api.aniskip.com",
+    "api.ani.zip",
+    "api.myanimelist.net",
+    "s4.anilist.co",
+    "cdn.myanimelist.net",
+    "api-cdn.myanimelist.net",
+];
+
 /// Subpaths that are explicitly allowed on multi-purpose hosts (e.g. GitHub sponsors only).
 fn is_allowed_path(host: &str, path: &str) -> bool {
     match host {
@@ -220,6 +235,32 @@ pub fn validate_remote_fetch_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// Validate a metadata/image URL for the renderer proxy.
+///
+/// On top of [`validate_remote_fetch_url`] this requires https, a DNS hostname
+/// (no IP literals), the default port, and an exact match against
+/// [`PROXY_FETCH_HOSTS`]. Redirect hops are validated with the same function.
+pub fn validate_proxy_fetch_url(raw: &str) -> Result<Url, String> {
+    let url = validate_remote_fetch_url(raw)?;
+    if url.scheme() != "https" {
+        return Err("Proxy fetch requires https".into());
+    }
+    if url.port().is_some_and(|port| port != 443) {
+        return Err("Proxy fetch requires the default https port".into());
+    }
+    let host = match url.host() {
+        Some(Host::Domain(domain)) => domain.trim_end_matches('.').to_ascii_lowercase(),
+        Some(Host::Ipv4(_)) | Some(Host::Ipv6(_)) => {
+            return Err("Proxy fetch requires a DNS hostname".into())
+        }
+        None => return Err("Proxy fetch URL is missing a host".into()),
+    };
+    if !PROXY_FETCH_HOSTS.iter().any(|allowed| *allowed == host) {
+        return Err(format!("Host not allowed for proxy fetch: {host}"));
+    }
+    Ok(url)
+}
+
 /// Returns true only for globally routable unicast addresses.
 ///
 /// This is the shared SSRF boundary for every Rust-side network client, the
@@ -337,6 +378,24 @@ mod tests {
         assert!(validate_torrent_identifier("magnet:?xt=urn:btih:abc&dn=x").is_ok());
         assert!(validate_torrent_identifier("https://example.com/a.torrent").is_err());
         assert!(validate_torrent_identifier("nope").is_err());
+    }
+
+    #[test]
+    fn proxy_fetch_is_exact_host_https() {
+        assert!(validate_proxy_fetch_url("https://graphql.anilist.co/").is_ok());
+        assert!(validate_proxy_fetch_url("https://api.aniskip.com/v2/skip-times/1/1").is_ok());
+        assert!(validate_proxy_fetch_url("https://s4.anilist.co/file/anilistcdn/x.jpg").is_ok());
+        assert!(validate_proxy_fetch_url("https://cdn.myanimelist.net/images/anime/1.jpg").is_ok());
+        assert!(validate_proxy_fetch_url("http://graphql.anilist.co/").is_err());
+        assert!(validate_proxy_fetch_url("https://graphql.anilist.co.evil.example/").is_err());
+        assert!(validate_proxy_fetch_url("https://evil.example/").is_err());
+        assert!(validate_proxy_fetch_url("https://sub.graphql.anilist.co/").is_err());
+        assert!(validate_proxy_fetch_url("https://user:pass@graphql.anilist.co/").is_err());
+        assert!(validate_proxy_fetch_url("https://graphql.anilist.co:8443/").is_err());
+        assert!(validate_proxy_fetch_url("https://127.0.0.1/").is_err());
+        assert!(validate_proxy_fetch_url("https://[::1]/").is_err());
+        assert!(validate_proxy_fetch_url("file:///etc/passwd").is_err());
+        assert!(validate_proxy_fetch_url("not a url").is_err());
     }
 
     #[test]

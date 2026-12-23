@@ -55,7 +55,8 @@ public final class AnesaBridge {
           "torrent_check_available_space",
           "torrent_check_incoming_connections",
           "torrent_tracks",
-          "torrent_subtitles"
+          "torrent_subtitles",
+          "proxy_fetch"
       )));
 
   private static final AtomicInteger threadSeq = new AtomicInteger(1);
@@ -228,6 +229,66 @@ public final class AnesaBridge {
       finishCall();
       sendCallbackForGeneration(safeCallId,
           AnesaCore.errorEnvelope("Torrent core is busy"), generation);
+    }
+  }
+
+  /**
+   * Synchronous core call for the WebView request interceptor.
+   *
+   * Runs on the WebView's background interceptor thread and returns the raw
+   * JSON envelope. Only allowlisted methods are reachable, and the same
+   * core lifecycle/shutdown coordination as {@link #call} applies.
+   */
+  public static String rpcBlocking(String method, String paramsJson) {
+    final String safeMethod = method == null ? "" : method;
+    if (!ALLOWED_METHODS.contains(safeMethod)) {
+      return AnesaCore.errorEnvelope("Torrent method not allowed: " + safeMethod);
+    }
+
+    final String safeParams;
+    if (paramsJson == null || paramsJson.trim().isEmpty()) {
+      safeParams = "{}";
+    } else if (paramsJson.length() > MAX_PARAMS_BYTES) {
+      return AnesaCore.errorEnvelope("Torrent params too large");
+    } else {
+      try {
+        safeParams = new JSONObject(paramsJson).toString();
+      } catch (Throwable t) {
+        return AnesaCore.errorEnvelope("Invalid torrent params");
+      }
+    }
+
+    final Context context;
+    final int generation;
+    synchronized (stateLock) {
+      if (shuttingDown || appContext == null) {
+        return AnesaCore.errorEnvelope("Torrent core is not attached");
+      }
+      context = appContext;
+      generation = lifecycleGeneration;
+      activeCalls++;
+    }
+
+    try {
+      synchronized (stateLock) {
+        if (shuttingDown || generation != lifecycleGeneration) {
+          return AnesaCore.errorEnvelope("Torrent core is not running");
+        }
+        try {
+          AnesaTorrentService.start(context);
+          AnesaCore.start(context);
+        } catch (Throwable t) {
+          Log.e(TAG, "Torrent start failed: " + safeMethod, t);
+          try {
+            AnesaTorrentService.stop(context);
+          } catch (Throwable ignored) {}
+          return AnesaCore.errorEnvelope(
+              t.getMessage() != null ? t.getMessage() : t.toString());
+        }
+      }
+      return AnesaCore.call(safeMethod, safeParams);
+    } finally {
+      finishCall();
     }
   }
 

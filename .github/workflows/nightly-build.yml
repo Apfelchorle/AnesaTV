@@ -43,6 +43,64 @@ jobs:
             - name: Check JNI bridge compilation
               run: cargo check --features jni --lib
 
+    build_android:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Setup Java
+              uses: actions/setup-java@v4
+              with:
+                distribution: 'zulu'
+                java-version: 17
+
+            - name: Setup Android SDK
+              uses: android-actions/setup-android@v3
+
+            - name: Install Android NDK
+              run: |
+                yes | sdkmanager --licenses >/dev/null || true
+                sdkmanager "ndk;27.2.12479018"
+
+            - name: Setup Rust toolchain for Android
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                targets: aarch64-linux-android
+
+            - name: Cache Rust build artifacts
+              uses: Swatinem/rust-cache@v2
+              with:
+                workspaces: anesa-core -> target
+                key: android-debug-aarch64
+
+            - name: Cache cargo-ndk
+              uses: actions/cache@v4
+              with:
+                path: ~/.cargo/bin/cargo-ndk
+                key: cargo-ndk-${{ runner.os }}
+
+            - name: Install cargo-ndk
+              run: command -v cargo-ndk || cargo install cargo-ndk --locked
+
+            - name: Setup Gradle
+              uses: gradle/actions/setup-gradle@v3
+
+            - name: Build debug APK (arm64)
+              run: |
+                NDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}/ndk/27.2.12479018"
+                export ANDROID_NDK_HOME="$NDK_DIR"
+                export ANDROID_NDK_ROOT="$NDK_DIR"
+                chmod +x ./gradlew
+                ./gradlew assembleDebug -PanesaAbis=arm64-v8a
+
+            - name: Upload debug APK
+              uses: actions/upload-artifact@v4
+              with:
+                name: animetv-android-debug.apk
+                path: ./app/build/outputs/apk/debug/*.apk
+                if-no-files-found: error
+
     release_desktop:
         strategy:
             matrix:
@@ -205,8 +263,6 @@ jobs:
 
     release_mobile:
         runs-on: ubuntu-latest
-        permissions:
-            contents: write
         if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release:')
         steps:
             - name: Checkout Repository
@@ -218,13 +274,33 @@ jobs:
                 distribution: 'zulu'
                 java-version: 17
 
+            - name: Setup Android SDK
+              uses: android-actions/setup-android@v3
+
+            - name: Install Android NDK
+              run: |
+                yes | sdkmanager --licenses >/dev/null || true
+                sdkmanager "ndk;27.2.12479018"
+
             - name: Setup Rust toolchain for Android
               uses: dtolnay/rust-toolchain@stable
               with:
                 targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
+            - name: Cache Rust build artifacts
+              uses: Swatinem/rust-cache@v2
+              with:
+                workspaces: anesa-core -> target
+                key: android-release-aarch64
+
+            - name: Cache cargo-ndk
+              uses: actions/cache@v4
+              with:
+                path: ~/.cargo/bin/cargo-ndk
+                key: cargo-ndk-${{ runner.os }}
+
             - name: Install cargo-ndk
-              run: cargo install cargo-ndk --locked
+              run: command -v cargo-ndk || cargo install cargo-ndk --locked
 
             - name: Setup Gradle
               uses: gradle/actions/setup-gradle@v3
@@ -241,23 +317,75 @@ jobs:
                 RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
                 RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
                 RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-              run: ./gradlew assembleRelease
+              run: |
+                NDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}/ndk/27.2.12479018"
+                export ANDROID_NDK_HOME="$NDK_DIR"
+                export ANDROID_NDK_ROOT="$NDK_DIR"
+                ./gradlew assembleRelease
             
             - name: Upload build (Android)
               uses: actions/upload-artifact@v4
               with:
                 name: animetv-android.apk
                 path: ./app/build/outputs/apk/release/*.apk
+                if-no-files-found: error
 
-            - name: Draft release
-              if: startsWith(github.event.head_commit.message, 'Release:v')
-              env:
-                GH_TOKEN: "${{ secrets.RELEASE_TOKEN }}"
+    publish_release:
+        runs-on: ubuntu-latest
+        needs: [release_desktop, release_mobile]
+        permissions:
+            contents: write
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release:')
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Download build artifacts
+              uses: actions/download-artifact@v4
+              with:
+                path: artifacts
+                pattern: animetv-*
+
+            - name: Collect release assets
               run: |
+                set -euo pipefail
+                mkdir -p release-assets
+                cp artifacts/animetv-android.apk/*.apk release-assets/
+                find artifacts/animetv-win32-x64.exe -type f -name '*.exe' -exec cp {} release-assets/ \;
+                cp artifacts/animetv-linux-x64.deb/*.deb release-assets/
+                cp artifacts/animetv-linux-x64.rpm/*.rpm release-assets/
+                cp artifacts/animetv-linux-arm64.deb/*.deb release-assets/
+                cp artifacts/animetv-linux-arm64.rpm/*.rpm release-assets/
+                zip_portable() {
+                  src="$1"; name="$2"; out="$3"
+                  rm -rf "stage/$name"
+                  mkdir -p "stage/$name"
+                  cp -a "$src/." "stage/$name/"
+                  (cd stage && zip -qr "../$out" "$name")
+                  rm -rf "stage/$name"
+                }
+                zip_portable artifacts/animetv-win32-x64-portable AnimeTV-win32-x64 release-assets/AnimeTV-win32-x64-portable.zip
+                zip_portable artifacts/animetv-win32-arm64-portable AnimeTV-win32-arm64 release-assets/AnimeTV-win32-arm64-portable.zip
+                zip_portable artifacts/animetv-linux-x64-portable animetv-linux-x64 release-assets/animetv-linux-x64-portable.zip
+                zip_portable artifacts/animetv-linux-arm64-portable animetv-linux-arm64 release-assets/animetv-linux-arm64-portable.zip
+                ls -lh release-assets
+
+            - name: Publish rolling release
+              env:
+                GH_TOKEN: "${{ secrets.RELEASE_TOKEN || github.token }}"
+              run: |
+                set -euo pipefail
                 tag=latest
-                if gh release view "$tag" >/dev/null 2>&1; then
-                  gh release upload "$tag" ./app/build/outputs/apk/release/*.apk --clobber
+                assets=(release-assets/*)
+                if [ ${#assets[@]} -eq 0 ]; then
+                  echo "No release assets found" >&2
+                  exit 1
+                fi
+                # gh api finds draft releases too; gh release view may not.
+                if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
+                  gh release upload "$tag" "${assets[@]}" --clobber
                 else
-                  gh release create "$tag" ./app/build/outputs/apk/release/*.apk \
-                    --draft --title "Dev Release $(date -u +%Y-%m-%d)"
+                  gh release create "$tag" "${assets[@]}" \
+                    --draft --title "AnimeTV Latest" \
+                    --notes "Rolling Android + desktop build $(date -u +%Y-%m-%dT%H:%MZ)"
                 fi

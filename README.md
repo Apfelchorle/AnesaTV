@@ -1,18 +1,24 @@
 # AnimeTV 
 
-AnimeTV is a torrent-first anime streaming app for Android TV, Google TV, Fire TV,
-Android phones and desktops (Windows, Linux, macOS). The renderer is a small bundled
-local UI and the torrent engine is the shared Rust `anesa-core` backend (derived from
+AnimeTV is an anime streaming app for Android TV, Google TV, Fire TV, Android
+phones and desktops (Windows, Linux, macOS). The renderer is the bundled TV-style
+UI (`m.js`) with an integrated torrent overlay, and the torrent engine is the
+shared Rust `anesa-core` backend (derived from
 [Anesa](https://github.com/Apfelchorle/anesa)), running in-process through JNI on
 Android and as a loopback sidecar on Electron.
 
 The legacy provider-scraping stack — provider catalog UI, injected provider pages,
-remote script loaders and provider/updater metadata — has been removed. This build
-serves only bundled UI assets from inside the app package and talks to the local
-torrent backend; there is no provider website scraping in the app.
+remote script loaders and provider/updater metadata — has been removed. The UI is
+served from bundled assets, talks to the local torrent backend, and reaches a small
+exact-host allowlist of metadata/image APIs (AniList, AniSkip, ani.zip,
+MyAnimeList) through the core's same-origin `/__proxy/` route. Provider hosts
+remain stubbed; there is no provider website scraping in the app.
 
 ## Features
 
+- TV-style Home / Search / MyList / detail / player UI with AniList and
+  MyAnimeList metadata, AniSkip intro/outro ranges and ani.zip artwork resolved
+  through the core proxy.
 - Search public torrent indexes from the UI: Nyaa RSS and AnimeTosho.
 - Add magnet links, `.torrent` URLs or bare infohashes; browse files and stream
   videos directly over a local HTTP Range endpoint while downloading.
@@ -46,8 +52,8 @@ torrent backend; there is no provider website scraping in the app.
                               │                    │
                   ┌───────────▼────────────────────▼────────────────┐
                   │      Bundled local UI (/__view/main.html)       │
-                  │      torrent search / active / library /        │
-                  │      settings / dedicated player overlay        │
+                  │  TV home / search / mylist / detail / player    │
+                  │  + integrated torrent search/active/library     │
                   └─────────────────────────────────────────────────┘
 ```
 
@@ -69,24 +75,34 @@ not be treated as an absolute guarantee.
 
 - **Local-only UI:** Android and Electron serve bundled assets at a locked virtual
   origin (`https://1.1.1.1/__view/`), reject all other requests, restrict navigation
-  to `/__view/main.html` without query or fragment, and enforce strict CSPs with
-  local fonts. Remote scripts, remote styles, remote frames and provider pages are
-  not loaded.
+  to the bundled main and login documents (`/__view/main.html`, and
+  `/__view/login/login.html` with only `#appstart` or `#pp=<n>`), and enforce strict
+  same-origin CSPs with local fonts. Remote scripts, remote styles, remote frames
+  and provider pages are not loaded.
+- **Metadata proxy:** `/__proxy/` is same-origin and backed by the core's
+  `proxy_fetch` RPC. It accepts https only, exact allowlisted hosts (AniList,
+  AniSkip, ani.zip, MyAnimeList and their cover-image CDNs, never the app or a
+  provider host), forwards only Accept/Content-Type/Authorization/MAL client
+  headers, caps request and response bodies, and revalidates every redirect hop
+  against both the host allowlist and the public-IP resolver.
 - **Android lockdown:** WebView file/content access, DOM storage, database,
   geolocation, popup windows and mixed content are disabled; form data is not saved.
+  UI state is kept through the constrained `_JSAPI` bridge instead of DOM storage.
   Assets are read from the APK only. ExoPlayer receives only `http://127.0.0.1` video
   URLs matching the active backend stream port and stream path shape, through a
   data source that refuses redirects and filters headers. Loopback cleartext is
   permitted in `network_security_config.xml` on API 24+ (manifest fallback for API
   22–23).
 - **Electron lockdown:** sandboxed renderer with context isolation, no Node
-  integration in the page, minimal main-frame-only preload (`isElectron`,
-  `anesaCall`, `anesaOnEvent`), IPC sender/frame/exact-URL validation and an RPC
-  method allowlist. Permission and device-permission requests are denied, downloads
+  integration in the page, main-frame-only preload exposing a constrained `_JSAPI`
+  surface (bounded storage, profiles, display settings, playback stubs and the
+  torrent RPC bridge), IPC sender/frame/exact-URL validation and an RPC method
+  allowlist. Permission and device-permission requests are denied, downloads
   blocked, popups and webview attachment denied, and spellcheck disabled. The HTTPS
-  interception handler serves only `/__view/*` and a same-origin `/__torrentstream/`
-  proxy for validated loopback stream URLs, stripping cookies and other sensitive
-  response headers and never following upstream redirects.
+  interception handler serves `/__view/*`, the metadata `/__proxy/` route and a
+  same-origin `/__torrentstream/` proxy for validated loopback stream URLs,
+  stripping cookies and other sensitive response headers and never following
+  upstream redirects.
 - **Sidecar hardening:** the desktop sidecar binds `127.0.0.1:0`, requires a random
   32-byte bearer token on every RPC/SSE request (constant-time comparison), limits
   bodies and SSE buffers to 1 MiB, validates binary path/ownership/executable
@@ -184,7 +200,8 @@ The shared torrent backend is derived from Anesa by
 ## Disclaimer
 
 AnimeTV does not host, upload or distribute any media files. It is a torrent client
-and local streaming shell: search results come from public torrent indexes (Nyaa,
-AnimeTosho), and media data comes directly from peers in the BitTorrent network.
+with a local streaming UI: search results come from public torrent indexes (Nyaa,
+AnimeTosho), metadata comes from AniList/MyAnimeList/AniSkip/ani.zip, and media data
+comes directly from peers in the BitTorrent network.
 AnimeTV is not affiliated with any index or rights holder. Users are responsible for
 ensuring their use complies with applicable laws and copyright requirements.

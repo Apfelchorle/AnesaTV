@@ -28,7 +28,24 @@ function clk() {
 }
 /* proxy image */
 function $imgnl(src, maxw){
-    return src;
+    if (!src || typeof src !== 'string') return src;
+    var s = src.trim();
+    if (s.substring(0, 5) === 'data:' || s.substring(0, 5) === 'blob:') {
+        return s;
+    }
+    if (s.substring(0, 2) === '//') {
+        if (s.indexOf('//' + location.host) === 0) {
+            return s;
+        }
+        return '/__proxy/https:' + s;
+    }
+    if (s.substring(0, 1) === '/') {
+        return s;
+    }
+    if (s.substring(0, 8) === 'https://' || s.substring(0, 7) === 'http://') {
+        return '/__proxy/' + s;
+    }
+    return s;
 }
 
 /* Key codes */
@@ -68,8 +85,8 @@ document.addEventListener('keydown', function (e) {
 
 const login = {
     default_user:null,
-    ppic_base:'https://raw.githubusercontent.com/amarullz/AnimeTV/master/tools/ppic/',
-    wallpaper_base:'https://raw.githubusercontent.com/amarullz/AnimeTV/master/tools/wallpaper/',
+    ppic_base:'',
+    wallpaper_base:'',
     dynamic_wallpaper: 2,
     h: $('animetv'),
     users: [],
@@ -107,20 +124,13 @@ const login = {
     },
     ppimgv: function (id) {
         var usr = login.users[id];
-        if (usr){
-            if (usr.im){
-                return usr.im;
-            }
-            return login.ppic_base+'pic/'+(usr.i)+'.png';
+        if (usr && usr.im){
+            return usr.im;
         }
-        return login.ppic_base+"pic/0.png";
+        return '/__view/noimg.jpg';
     },
     ppimg:function(uid){
-        var pp=login.ppimgv(uid);
-        if (pp.indexOf(login.ppic_base)>-1){
-            return $imgnl(pp,256);
-        }
-        return pp;
+        return $imgnl(login.ppimgv(uid),256);
     },
     ppname: function (id) {
         var usr = login.users[id];
@@ -337,31 +347,6 @@ const login = {
         u.bg='';
         u.theme='';
         u.wp=null;
-        if (login.dynamic_wallpaper>1){
-            try{
-                var itm=_JSAPI.storeGet(u.u+'pb_cfg',"");
-                if (itm){
-                    var j=JSON.parse(itm);
-                    if (j){
-                        if ('bgimg' in j){
-                            if ('src' in j.bgimg){
-                                u.bg=j.bgimg.src;
-                                if (u.bg){
-                                    var bgurl = login.wallpaper_base+u.bg;
-                                    if (u.bg.startsWith("https://")){
-                                        bgurl=u.bg;
-                                    }
-                                    u.wp=$n('img', 'usr_wallpaper hide', {src:$imgnl(bgurl,screen.width>screen.height?screen.width:screen.height)}, login.h, '');
-                                    u.wp.onload=function(){
-                                        this.classList.remove('hide');
-                                    };
-                                }
-                            }
-                        }
-                    }
-                }
-            }catch(e){}
-        }
         try{
             var itm=_JSAPI.storeGet(u.u+'theme',"theme_dark");
             if (itm){

@@ -15,22 +15,34 @@
  *______________________________________________________________________________
  *
  * Filename    : intercept.js
- * Description : Electron https protocol handler for the torrent-only shell
+ * Description : Electron https protocol handler for the bundled AnimeTV UI
  *
  */
-const { net, protocol } = require("electron");
+const { app, net, protocol } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const common = require("./common.js");
 const anesa = require("./anesa.js");
 
+const PROXY_PREFIX = "/__proxy/";
+const MAX_PROXY_REQUEST = 1024 * 1024;
+// Only metadata headers the UI needs; never cookies, origin or transport headers.
+const PROXY_REQUEST_HEADERS = [
+  "accept",
+  "content-type",
+  "authorization",
+  "x-mal-client-id",
+];
 const STREAM_PATH_RE =
   /^(?:\/stream\/[A-Za-z0-9_-]+\/[A-Za-z0-9]+\/\d+\/[^/]+|\/attachment\/[A-Za-z0-9_-]+\/[A-Za-z0-9]+\/\d+\/\d+\/[^/]+)$/;
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]", "::1"];
 const MAIN_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+const LOGIN_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/* The bundled player document uses inline script for its video.js glue. */
 const PLAYER_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 const ASSET_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -89,6 +101,8 @@ const intercept = {
       }
       if (relNorm === "main.html") {
         headers.set("Content-Security-Policy", MAIN_CSP);
+      } else if (relNorm === "login/login.html") {
+        headers.set("Content-Security-Policy", LOGIN_CSP);
       } else if (relNorm === "ui/player.html") {
         headers.set("Content-Security-Policy", PLAYER_CSP);
       } else {
@@ -101,6 +115,110 @@ const intercept = {
     return new Response(req.method === "HEAD" ? null : body, {
       status: 200,
       headers,
+    });
+  },
+
+  /* A /__proxy/ URL must never be loaded as a document or frame. */
+  isNavigationRequest(req) {
+    const mode = (req.headers.get("sec-fetch-mode") || "").toLowerCase();
+    const dest = (req.headers.get("sec-fetch-dest") || "").toLowerCase();
+    return (
+      mode === "navigate" ||
+      ["document", "iframe", "frame", "embed", "object"].indexOf(dest) !== -1
+    );
+  },
+
+  async proxyMetadata(req, url) {
+    if (
+      req.method !== "GET" &&
+      req.method !== "POST" &&
+      req.method !== "HEAD"
+    ) {
+      return intercept.fetchError();
+    }
+    if (intercept.isNavigationRequest(req)) {
+      return intercept.fetchError();
+    }
+    const target = url.pathname.substring(PROXY_PREFIX.length) + (url.search || "");
+    if (!target || target.length > 8192) return intercept.fetchError();
+    let parsed;
+    try {
+      parsed = new URL(target);
+    } catch (error) {
+      return intercept.fetchError();
+    }
+    if (parsed.protocol !== "https:") return intercept.fetchError();
+
+    const headers = {};
+    for (const name of PROXY_REQUEST_HEADERS) {
+      const value = req.headers.get(name);
+      if (value !== null) headers[name] = value;
+    }
+
+    /* Android cannot expose an intercepted request body, so m.js sends it
+       encoded in Post-Body. Consume it here too and never forward it. */
+    let body = "";
+    const postBody = req.headers.get("post-body");
+    if (postBody !== null) {
+      if (req.method !== "POST") return intercept.fetchError();
+      try {
+        body = decodeURIComponent(postBody);
+      } catch (error) {
+        return intercept.fetchError();
+      }
+    } else if (req.method === "POST") {
+      const length = Number(req.headers.get("content-length") || "0");
+      if (!Number.isFinite(length) || length < 0 || length > MAX_PROXY_REQUEST) {
+        return intercept.fetchError();
+      }
+      let bytes;
+      try {
+        bytes = new Uint8Array(await req.arrayBuffer());
+      } catch (error) {
+        return intercept.fetchError();
+      }
+      if (bytes.length > MAX_PROXY_REQUEST) return intercept.fetchError();
+      body = new TextDecoder().decode(bytes);
+    }
+    if (body.length > MAX_PROXY_REQUEST) return intercept.fetchError();
+
+    let result;
+    try {
+      if (!anesa.app) anesa.app = app;
+      result = await anesa.rpc("proxy_fetch", {
+        url: target,
+        method: req.method,
+        headers,
+        body,
+      });
+    } catch (error) {
+      return intercept.fetchError();
+    }
+    if (!result || typeof result !== "object") return intercept.fetchError();
+    const status = Number(result.status);
+    if (!Number.isInteger(status) || status < 200 || status > 599) {
+      return intercept.fetchError();
+    }
+    const outHeaders = new Headers();
+    const contentType = result.headers && result.headers["content-type"];
+    if (typeof contentType === "string" && contentType) {
+      outHeaders.set("Content-Type", contentType);
+    }
+    outHeaders.set("X-Content-Type-Options", "nosniff");
+    outHeaders.set("Cache-Control", "no-store");
+    let payload = Buffer.alloc(0);
+    if (typeof result.bodyBase64 === "string" && result.bodyBase64) {
+      try {
+        payload = Buffer.from(result.bodyBase64, "base64");
+      } catch (error) {
+        return intercept.fetchError();
+      }
+    }
+    const nullBody =
+      req.method === "HEAD" || status === 204 || status === 205 || status === 304;
+    return new Response(nullBody ? null : payload, {
+      status,
+      headers: outHeaders,
     });
   },
 
@@ -190,6 +308,10 @@ const intercept = {
         url.password
       ) {
         return intercept.fetchError();
+      }
+
+      if (url.pathname.startsWith(PROXY_PREFIX)) {
+        return await intercept.proxyMetadata(req, url);
       }
 
       if (url.pathname.startsWith("/__view/")) {

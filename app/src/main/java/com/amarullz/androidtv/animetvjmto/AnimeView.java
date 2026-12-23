@@ -2,14 +2,21 @@ package com.amarullz.androidtv.animetvjmto;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
+import android.provider.Settings;
+import android.text.InputFilter;
+import android.util.Base64;
 import android.util.Log;
 import android.view.SurfaceView;
 import android.view.View;
@@ -22,8 +29,10 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.Toast;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
@@ -34,9 +43,13 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URL;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -46,26 +59,36 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * Torrent-first Android shell.
+ * Android shell for the TV-style UI.
  *
- * Hosts the bundled `/__view/` UI inside a locked-down WebView. Every request
- * is answered locally from the APK (or rejected); the only remote surface is
- * the Rust torrent backend exposed through {@link AnesaBridge}, with loopback
- * stream playback handled natively by ExoPlayer.
+ * Hosts the bundled `/__view/` UI inside a locked-down WebView. Requests are
+ * answered locally from the APK, through the metadata proxy backed by the Rust
+ * core, or rejected; the Rust torrent backend is exposed through
+ * {@link AnesaBridge}, with loopback stream playback handled natively by
+ * ExoPlayer.
  */
 @UnstableApi
 public class AnimeView extends WebViewClient {
   private static final String TAG = "ATVLOG-VIEW";
   private static final String ASSET_PREFIX = "/__view/";
   private static final String ASSET_ROOT = "view/";
+  private static final String PROXY_PREFIX = "/__proxy/";
+  private static final int MAX_PROXY_TARGET = 8192;
+  private static final int MAX_PROXY_REQUEST_BODY = 1024 * 1024;
   private static final long UI_QUERY_TIMEOUT_MS = 2000;
 
   private static final String MAIN_CSP =
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
-          + "font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; "
-          + "worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
-  private static final String PLAYER_CSP =
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+          + "img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; "
+          + "connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; "
+          + "object-src 'none'; base-uri 'none'; form-action 'none'";
+  private static final String LOGIN_CSP =
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+          + "img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self'; "
+          + "object-src 'none'; base-uri 'none'; form-action 'none'";
+  /* The bundled player document uses inline script for its video.js glue. */
+  private static final String PLAYER_CSP =
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
           + "img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; "
           + "connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; "
           + "form-action 'none'";
@@ -107,6 +130,11 @@ public class AnimeView extends WebViewClient {
   private boolean savedWasPlaying = false;
   private volatile boolean imeVisible = false;
 
+  private final SharedPreferences viewPrefs;
+  private volatile int profileSel = -1;
+  private volatile String profilePrefix = "";
+  private volatile int sysBrightness = 127;
+
   @SuppressLint("SetJavaScriptEnabled")
   public AnimeView(Activity mainActivity) {
     activity = mainActivity;
@@ -114,6 +142,17 @@ public class AnimeView extends WebViewClient {
     splash = activity.findViewById(R.id.splash);
     videoLayout = activity.findViewById(R.id.video_layout);
     webView = activity.findViewById(R.id.webview);
+
+    viewPrefs = activity.getSharedPreferences("animetv_view", Context.MODE_PRIVATE);
+    profileSel = viewPrefs.getInt("profile_sel", -1);
+    String savedPrefix = viewPrefs.getString("profile_prefix", "");
+    profilePrefix = savedPrefix == null ? "" : savedPrefix;
+    try {
+      sysBrightness = Settings.System.getInt(
+          activity.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
+    } catch (Throwable ignored) {
+      sysBrightness = 127;
+    }
 
     configureWebView(webView);
     webView.addJavascriptInterface(new JSViewApi(), "_JSAPI");
@@ -156,7 +195,7 @@ public class AnimeView extends WebViewClient {
     });
 
     setFullscreen(0);
-    webView.loadUrl("https://" + Conf.getDomain() + "/__view/main.html");
+    webView.loadUrl("https://" + Conf.getDomain() + "/__view/login/login.html#appstart");
   }
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -270,12 +309,21 @@ public class AnimeView extends WebViewClient {
         && (uri.getPort() == -1 || uri.getPort() == 443);
   }
 
-  /** Only the bundled shell document may be navigated to. */
+  /** Only the bundled shell / login documents may be navigated to. */
   private static boolean isAllowedNavigation(Uri uri) {
     if (!isAppOrigin(uri)) return false;
-    if (uri.getQuery() != null || uri.getFragment() != null) return false;
+    if (uri.getQuery() != null) return false;
     String path = uri.getPath();
-    return "/__view/main.html".equals(path);
+    String fragment = uri.getFragment();
+    if ("/__view/main.html".equals(path)) {
+      return fragment == null;
+    }
+    if ("/__view/login/login.html".equals(path)) {
+      return fragment == null
+          || "appstart".equals(fragment)
+          || fragment.matches("pp=\\d+");
+    }
+    return false;
   }
 
   private static WebResourceResponse notFound() {
@@ -285,6 +333,135 @@ public class AnimeView extends WebViewClient {
     return new WebResourceResponse(
         "text/plain", "utf-8", 404, "Not Found", headers,
         new ByteArrayInputStream(new byte[0]));
+  }
+
+  /** Same-origin metadata/image proxy backed by the Rust core. */
+  private WebResourceResponse proxyMetadata(WebResourceRequest request) {
+    try {
+      if (request.isForMainFrame()) return notFound();
+      String method = request.getMethod();
+      if (!"GET".equalsIgnoreCase(method)
+          && !"POST".equalsIgnoreCase(method)
+          && !"HEAD".equalsIgnoreCase(method)) {
+        return notFound();
+      }
+      Uri uri = request.getUrl();
+      String encodedPath = uri != null ? uri.getEncodedPath() : null;
+      if (encodedPath == null || !encodedPath.startsWith(PROXY_PREFIX)) return notFound();
+      String target = encodedPath.substring(PROXY_PREFIX.length());
+      String query = uri.getEncodedQuery();
+      if (query != null) target += "?" + query;
+      if (target.isEmpty() || target.length() > MAX_PROXY_TARGET) return notFound();
+      URL parsed = new URL(target);
+      if (!"https".equalsIgnoreCase(parsed.getProtocol())) return notFound();
+
+      Map<String, String> inbound = request.getRequestHeaders();
+      JSONObject headers = new JSONObject();
+      String postBody = null;
+      if (inbound != null) {
+        for (Map.Entry<String, String> entry : inbound.entrySet()) {
+          String name = entry.getKey() == null
+              ? "" : entry.getKey().toLowerCase(Locale.ROOT);
+          String value = entry.getValue();
+          if (value == null) continue;
+          if ("post-body".equals(name)) {
+            // WebView intercepts cannot expose the XHR body, so m.js sends it
+            // encoded in this header. Consume it and never forward it.
+            if ("POST".equalsIgnoreCase(method) && postBody == null) {
+              postBody = Uri.decode(value);
+            }
+            continue;
+          }
+          if ("accept".equals(name) || "content-type".equals(name)
+              || "authorization".equals(name) || "x-mal-client-id".equals(name)) {
+            headers.put(name, value);
+          }
+        }
+      }
+      if (postBody != null && postBody.length() > MAX_PROXY_REQUEST_BODY) {
+        return notFound();
+      }
+
+      JSONObject params = new JSONObject();
+      params.put("url", target);
+      params.put("method", method.toUpperCase(Locale.ROOT));
+      params.put("headers", headers);
+      if (postBody != null) params.put("body", postBody);
+
+      String envelope = AnesaBridge.rpcBlocking("proxy_fetch", params.toString());
+      JSONObject result = new JSONObject(envelope);
+      if (!result.optBoolean("ok", false)) return errorResponse(502);
+      JSONObject value = result.optJSONObject("value");
+      if (value == null) return errorResponse(502);
+
+      int status = value.optInt("status", 502);
+      JSONObject resHeaders = value.optJSONObject("headers");
+      String contentType = resHeaders != null
+          ? resHeaders.optString("content-type", "") : "";
+      String mime = "application/octet-stream";
+      String encoding = null;
+      if (!contentType.isEmpty()) {
+        String[] parts = contentType.split(";");
+        mime = parts[0].trim();
+        for (int i = 1; i < parts.length; i++) {
+          String part = parts[i].trim();
+          if (part.toLowerCase(Locale.ROOT).startsWith("charset=")) {
+            encoding = part.substring("charset=".length()).trim().replace("\"", "");
+          }
+        }
+      }
+      if (encoding == null && (mime.startsWith("text/") || mime.contains("json")
+          || mime.contains("xml") || mime.contains("javascript"))) {
+        encoding = "utf-8";
+      }
+      byte[] body;
+      try {
+        String encoded = value.optString("bodyBase64", "");
+        body = encoded.isEmpty() ? new byte[0] : Base64.decode(encoded, Base64.DEFAULT);
+      } catch (Throwable t) {
+        return errorResponse(502);
+      }
+      if ("HEAD".equalsIgnoreCase(method)) body = new byte[0];
+
+      Map<String, String> outHeaders = new HashMap<>();
+      outHeaders.put("X-Content-Type-Options", "nosniff");
+      outHeaders.put("Cache-Control", "no-store");
+      return new WebResourceResponse(
+          mime, encoding, status, reasonPhrase(status), outHeaders,
+          new ByteArrayInputStream(body));
+    } catch (Throwable t) {
+      return errorResponse(502);
+    }
+  }
+
+  private static WebResourceResponse errorResponse(int status) {
+    Map<String, String> headers = new HashMap<>();
+    headers.put("Cache-Control", "no-store");
+    headers.put("X-Content-Type-Options", "nosniff");
+    return new WebResourceResponse(
+        "text/plain", "utf-8", status, reasonPhrase(status), headers,
+        new ByteArrayInputStream(new byte[0]));
+  }
+
+  private static String reasonPhrase(int status) {
+    switch (status) {
+      case 200: return "OK";
+      case 204: return "No Content";
+      case 206: return "Partial Content";
+      case 301: return "Moved Permanently";
+      case 302: return "Found";
+      case 304: return "Not Modified";
+      case 307: return "Temporary Redirect";
+      case 308: return "Permanent Redirect";
+      case 400: return "Bad Request";
+      case 401: return "Unauthorized";
+      case 403: return "Forbidden";
+      case 404: return "Not Found";
+      case 429: return "Too Many Requests";
+      case 500: return "Internal Server Error";
+      case 502: return "Bad Gateway";
+      default: return "";
+    }
   }
 
   private static String normalizeAssetPath(String rel) {
@@ -320,6 +497,8 @@ public class AnimeView extends WebViewClient {
     if ("text/html".equals(mime)) {
       if ("main.html".equals(rel)) {
         headers.put("Content-Security-Policy", MAIN_CSP);
+      } else if ("login/login.html".equals(rel)) {
+        headers.put("Content-Security-Policy", LOGIN_CSP);
       } else if ("ui/player.html".equals(rel)) {
         headers.put("Content-Security-Policy", PLAYER_CSP);
       } else {
@@ -335,9 +514,14 @@ public class AnimeView extends WebViewClient {
     try {
       if (request == null) return notFound();
       Uri uri = request.getUrl();
-      String path = uri != null ? uri.getPath() : null;
+      if (uri == null || !isAppOrigin(uri)) return notFound();
+      String encodedPath = uri.getEncodedPath();
+      if (encodedPath != null && encodedPath.startsWith(PROXY_PREFIX)) {
+        return proxyMetadata(request);
+      }
+      String path = uri.getPath();
       String method = request.getMethod();
-      if (uri == null || !isAppOrigin(uri) || path == null || !path.startsWith(ASSET_PREFIX)) {
+      if (path == null || !path.startsWith(ASSET_PREFIX)) {
         return notFound();
       }
       if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
@@ -647,6 +831,522 @@ public class AnimeView extends WebViewClient {
     public void anesaCall(String callId, String method, String paramsJson) {
       AnesaBridge.call(callId, method, paramsJson);
     }
+
+    // ---------------------- UI storage and profiles ----------------------
+
+    @JavascriptInterface
+    public String storeGet(String key, String def) {
+      try {
+        return viewPrefs.getString("viewstorage_" + key, def);
+      } catch (Throwable t) {
+        return def;
+      }
+    }
+
+    @JavascriptInterface
+    public void storeSet(String key, String value) {
+      try {
+        viewPrefs.edit().putString("viewstorage_" + key, value).apply();
+      } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public void storeDel(String key) {
+      try {
+        viewPrefs.edit().remove("viewstorage_" + key).apply();
+      } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public String varGet(String key, String def) {
+      try {
+        return viewPrefs.getString("var_" + key, def);
+      } catch (Throwable t) {
+        return def;
+      }
+    }
+
+    @JavascriptInterface
+    public void varSet(String key, String value) {
+      try {
+        viewPrefs.edit().putString("var_" + key, value).apply();
+      } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public int profileGetSel() {
+      return profileSel;
+    }
+
+    @JavascriptInterface
+    public String profileGetPrefix() {
+      return profilePrefix;
+    }
+
+    @JavascriptInterface
+    public void profileSetSel(int value) {
+      profileSel = value;
+      viewPrefs.edit().putInt("profile_sel", value).apply();
+    }
+
+    @JavascriptInterface
+    public void profileSetPrefix(String value) {
+      profilePrefix = value == null ? "" : value;
+      viewPrefs.edit().putString("profile_prefix", profilePrefix).apply();
+    }
+
+    // ---------------------- Network / version ----------------------
+
+    @JavascriptInterface
+    public String dns() {
+      return Conf.getDomain();
+    }
+
+    @JavascriptInterface
+    public String flix_dns() {
+      return Conf.getDomain();
+    }
+
+    @JavascriptInterface
+    public int getSd() {
+      return viewPrefs.getInt("sd", 1);
+    }
+
+    @JavascriptInterface
+    public void setSd(int value) {
+      int sd = (value >= 1 && value <= 8) ? value : 1;
+      viewPrefs.edit().putInt("sd", sd).apply();
+    }
+
+    @JavascriptInterface
+    public void setSdomain(String value) {
+      viewPrefs.edit().putString("sd_domain", value == null ? "" : value).apply();
+    }
+
+    @JavascriptInterface
+    public String getSdomain() {
+      return viewPrefs.getString("sd_domain", "");
+    }
+
+    @JavascriptInterface
+    public String dnsver() {
+      return "Android";
+    }
+
+    @JavascriptInterface
+    public String getVersion(int type) {
+      if (type == 0) return BuildConfig.VERSION_NAME;
+      if (type == 2) return String.valueOf(BuildConfig.VERSION_CODE);
+      return BuildConfig.VERSION_NAME;
+    }
+
+    @JavascriptInterface
+    public int getCacheSz() {
+      return 100;
+    }
+
+    @JavascriptInterface
+    public void setCacheSz(int size) {
+      viewPrefs.edit().putInt("cache_size", Math.max(0, size)).apply();
+    }
+
+    @JavascriptInterface
+    public void clearCache() {
+      activity.runOnUiThread(() -> {
+        try {
+          webView.clearCache(true);
+        } catch (Throwable ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public void setProgCache(boolean value) {
+      viewPrefs.edit().putBoolean("prog_cache", value).apply();
+    }
+
+    @JavascriptInterface
+    public void setDOH(boolean value) {
+      viewPrefs.edit().putBoolean("use_doh", value).apply();
+    }
+
+    @JavascriptInterface
+    public void setHttpClient(int value) {
+      if (value >= 0 && value <= 2) {
+        viewPrefs.edit().putInt("httpclient", value).apply();
+      }
+    }
+
+    // ---------------------- App / navigation ----------------------
+
+    @JavascriptInterface
+    public void appQuit() {
+      activity.runOnUiThread(() -> {
+        try {
+          activity.finish();
+        } catch (Throwable ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public void reloadHome() {
+      activity.runOnUiThread(() -> {
+        try {
+          webView.loadUrl("https://" + Conf.getDomain() + "/__view/main.html");
+        } catch (Throwable ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public String getArg(String name) {
+      return "";
+    }
+
+    @JavascriptInterface
+    public void clearArg() {}
+
+    @JavascriptInterface
+    public void goToUrl(String url) {
+      try {
+        Uri target = Uri.parse(url);
+        if (!isAppOrigin(target) || target.getQuery() != null) return;
+        String path = target.getPath();
+        if (!"/__view/main.html".equals(path)
+            && !"/__view/login/login.html".equals(path)) {
+          return;
+        }
+        activity.runOnUiThread(() -> {
+          try {
+            webView.loadUrl(url);
+          } catch (Throwable ignored) {}
+        });
+      } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public void openIntentUri(String value) {
+      try {
+        Uri target = Uri.parse(value);
+        if (!"https".equalsIgnoreCase(target.getScheme()) || target.getUserInfo() != null) {
+          return;
+        }
+        String host = target.getHost() == null
+            ? "" : target.getHost().toLowerCase(Locale.ROOT);
+        String[] allowed = {
+            "github.com", "cqn.pages.dev", "anilist.co",
+            "myanimelist.net", "animetv.amarullz.com"
+        };
+        boolean ok = false;
+        for (String domain : allowed) {
+          if (host.equals(domain) || host.endsWith("." + domain)) {
+            ok = true;
+            break;
+          }
+        }
+        if (!ok) return;
+        activity.runOnUiThread(() -> {
+          try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, target));
+          } catch (Throwable ignored) {}
+        });
+      } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public void showToast(String text) {
+      if (text == null) return;
+      final String message = text.length() > 300 ? text.substring(0, 300) : text;
+      activity.runOnUiThread(() -> {
+        try {
+          Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public void playClick() {}
+
+    // ---------------------- System UI ----------------------
+
+    @JavascriptInterface
+    public int setBrightness(int delta) {
+      int value = sysBrightness + delta;
+      if (value < 0) value = 0;
+      else if (value > 255) value = 255;
+      sysBrightness = value;
+      if (delta != 0) {
+        final float level = value / 255f;
+        activity.runOnUiThread(() -> {
+          try {
+            WindowManager.LayoutParams lp = activity.getWindow().getAttributes();
+            lp.screenBrightness = level;
+            activity.getWindow().setAttributes(lp);
+          } catch (Throwable ignored) {}
+        });
+      }
+      return value;
+    }
+
+    @JavascriptInterface
+    public int setVolume(int delta) {
+      try {
+        AudioManager audio = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) return 50;
+        int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        float pct = max > 0 ? cur * 100f / max : 0f;
+        if (delta != 0) {
+          pct = Math.max(0f, Math.min(100f, pct + delta));
+          audio.setStreamVolume(
+              AudioManager.STREAM_MUSIC, Math.round(pct * max / 100f), 0);
+        }
+        return Math.round(pct);
+      } catch (Throwable t) {
+        return 50;
+      }
+    }
+
+    @JavascriptInterface
+    public int getSysHeight(boolean nav) {
+      try {
+        int id = activity.getResources().getIdentifier(
+            nav ? "navigation_bar_height" : "status_bar_height", "dimen", "android");
+        if (id > 0) {
+          float density = activity.getResources().getDisplayMetrics().density;
+          int px = activity.getResources().getDimensionPixelSize(id);
+          return density > 0 ? Math.round(px / density) : px;
+        }
+      } catch (Throwable ignored) {}
+      return 0;
+    }
+
+    @JavascriptInterface
+    public boolean getHaveTouchscreen() {
+      try {
+        return activity.getPackageManager().hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_TOUCHSCREEN);
+      } catch (Throwable t) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public boolean getFullscreen() {
+      try {
+        int flags = activity.getWindow().getAttributes().flags;
+        return (flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0;
+      } catch (Throwable t) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public void toggleFullscreen() {
+      activity.runOnUiThread(() -> {
+        try {
+          Window window = activity.getWindow();
+          WindowManager.LayoutParams lp = window.getAttributes();
+          if ((lp.flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+          } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+          }
+        } catch (Throwable ignored) {}
+      });
+    }
+
+    // ---------------------- Voice / prompts ----------------------
+
+    @JavascriptInterface
+    public boolean haveMic(boolean checkSpeech) {
+      return false;
+    }
+
+    @JavascriptInterface
+    public void voiceSearch() {}
+
+    @JavascriptInterface
+    public void voiceClose() {}
+
+    @JavascriptInterface
+    public void asyncPrompt(String message, int cbnum) {
+      activity.runOnUiThread(() -> {
+        try {
+          JSONObject data = new JSONObject(message == null ? "{}" : message);
+          String title = data.optString("title", "AnimeTV");
+          if ("list".equals(data.optString("type", "text"))) {
+            org.json.JSONArray list = data.optJSONArray("list");
+            if (list == null) {
+              promptCallback(cbnum, "null");
+              return;
+            }
+            final String[] items = new String[list.length()];
+            for (int i = 0; i < list.length(); i++) {
+              items[i] = list.optString(i, "");
+            }
+            final int[] selected = { data.optInt("sel", 0) };
+            new AlertDialog.Builder(activity)
+                .setTitle(title)
+                .setSingleChoiceItems(items, selected[0],
+                    (dialog, which) -> selected[0] = which)
+                .setPositiveButton("OK",
+                    (dialog, which) -> promptCallback(cbnum, String.valueOf(selected[0])))
+                .setNegativeButton("Cancel", (dialog, which) -> promptCallback(cbnum, "null"))
+                .show();
+            return;
+          }
+          final EditText input = new EditText(activity);
+          input.setSingleLine(true);
+          input.setText(data.optString("deval", ""));
+          int maxlen = data.optInt("maxlen", 0);
+          if (maxlen > 0) {
+            input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(maxlen) });
+          }
+          new AlertDialog.Builder(activity)
+              .setTitle(title)
+              .setMessage(data.optString("message", ""))
+              .setView(input)
+              .setPositiveButton("OK", (dialog, which) ->
+                  promptCallback(cbnum, JSONObject.quote(input.getText().toString())))
+              .setNegativeButton("Cancel", (dialog, which) -> promptCallback(cbnum, "null"))
+              .show();
+        } catch (Throwable t) {
+          promptCallback(cbnum, "null");
+        }
+      });
+    }
+
+    private void promptCallback(int cbnum, String valueJson) {
+      try {
+        webView.evaluateJavascript(
+            "try{_API.asyncPrompCb(" + cbnum + "," + valueJson + ");}catch(e){}", null);
+      } catch (Throwable ignored) {}
+    }
+
+    // ---------------------- Crypto helpers ----------------------
+
+    @JavascriptInterface
+    public String sha1sum(String value) {
+      try {
+        MessageDigest md = MessageDigest.getInstance("SHA-1");
+        byte[] digest = md.digest((value == null ? "" : value).getBytes("UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        for (byte b : digest) {
+          sb.append(String.format(Locale.ROOT, "%02x", b));
+        }
+        return sb.toString();
+      } catch (Throwable t) {
+        return "";
+      }
+    }
+
+    @JavascriptInterface
+    public String aesDec(String cipherText, String key, String ivhex) {
+      return "";
+    }
+
+    @JavascriptInterface
+    public String vidEncode(String vid, String k1, String k2) {
+      return "";
+    }
+
+    // ---------------------- Player extras ----------------------
+
+    @JavascriptInterface
+    public void setStreamType(int type, int clean) {
+      viewPrefs.edit().putInt("stream_type", type).apply();
+    }
+
+    @JavascriptInterface
+    public void setStreamServer(int mirror, int clean) {
+      viewPrefs.edit().putInt("stream_server", mirror).apply();
+    }
+
+    @JavascriptInterface
+    public int getStreamType() {
+      return viewPrefs.getInt("stream_type", 0);
+    }
+
+    @JavascriptInterface
+    public void videoTracks() {}
+
+    @JavascriptInterface
+    public void videoAudioTrack(String id, boolean updatenow) {}
+
+    @JavascriptInterface
+    public void videoTrackQuality(int id, boolean updatenow) {}
+
+    @JavascriptInterface
+    public void videoSetSpeed(float speed) {
+      activity.runOnUiThread(() -> {
+        try {
+          if (videoPlayer != null && videoSupportSpeed()) {
+            videoPlayer.setPlaybackParameters(new androidx.media3.common.PlaybackParameters(speed));
+          }
+        } catch (Throwable ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public boolean videoSupportSpeed() {
+      return Build.VERSION.SDK_INT > Build.VERSION_CODES.O;
+    }
+
+    @JavascriptInterface
+    public void videoSetScale(int type) {}
+
+    @JavascriptInterface
+    public void videoSetMeta(String title, String artist, String poster) {}
+
+    @JavascriptInterface
+    public void videoHaveNP(boolean next, boolean prev) {}
+
+    @JavascriptInterface
+    public void playNextMeta(String title, String desc, String poster, String uri,
+        String tip, int sd) {}
+
+    @JavascriptInterface
+    public void playNextPos(int pos, int duration) {}
+
+    @JavascriptInterface
+    public void playNextClear() {}
+
+    @JavascriptInterface
+    public void playNextRegister() {}
+
+    @JavascriptInterface
+    public void castConnect() {}
+
+    @JavascriptInterface
+    public void castSubtitle(String url) {}
+
+    @JavascriptInterface
+    public void castSubtitleIndex(int index) {}
+
+    // ---------------------- Disabled update / provider paths ----------------------
+
+    @JavascriptInterface
+    public boolean installApk(String url, boolean isNightly) {
+      return false;
+    }
+
+    @JavascriptInterface
+    public boolean isOnUpdate() {
+      return false;
+    }
+
+    @JavascriptInterface
+    public void checkUpdate() {}
+
+    @JavascriptInterface
+    public void malLogin() {}
+
+    @JavascriptInterface
+    public boolean getview(String url, int zid) {
+      return false;
+    }
+
+    @JavascriptInterface
+    public void getmp4vid(String url) {}
 
     @JavascriptInterface
     public void showIme(boolean show) {
