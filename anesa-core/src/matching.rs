@@ -8,13 +8,16 @@
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use regex::Regex;
 use serde::Serialize;
+use tokio::time::Instant;
 
 use crate::discover::{self, DiscoveryResult};
 
-const MAX_QUERIES: usize = 4;
+const MAX_QUERIES: usize = 3;
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_TITLES_USED: usize = 3;
 const RESULTS_PER_QUERY: usize = 25;
 const MAX_QUERY_LEN: usize = 190;
@@ -540,12 +543,23 @@ pub async fn search(
         return Err("No usable titles for torrent search".into());
     }
 
+    let deadline = Instant::now() + SEARCH_TIMEOUT;
     let mut seen = HashSet::new();
     let mut collected: Vec<DiscoveryResult> = Vec::new();
     let mut last_error: Option<String> = None;
     for search_query in queries {
-        match discover::search(client, "all", &search_query, RESULTS_PER_QUERY).await {
-            Ok(items) => {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            last_error = Some("Torrent search timed out".into());
+            break;
+        }
+        match tokio::time::timeout(
+            remaining,
+            discover::search(client, "all", &search_query, RESULTS_PER_QUERY),
+        )
+        .await
+        {
+            Ok(Ok(items)) => {
                 for item in items {
                     let key = item
                         .info_hash
@@ -556,7 +570,11 @@ pub async fn search(
                     }
                 }
             }
-            Err(error) => last_error = Some(error),
+            Ok(Err(error)) => last_error = Some(error),
+            Err(_) => {
+                last_error = Some("Torrent search timed out".into());
+                break;
+            }
         }
     }
 

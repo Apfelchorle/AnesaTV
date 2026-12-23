@@ -17786,11 +17786,13 @@ const home={
             return true;
           }
           else if (el==$('search_anilist')){
-            home.search.src.cfg.anilist=!home.search.src.cfg.anilist;
+            /* Provider search is removed; AniList is the only search. */
+            home.search.src.cfg.anilist=true;
             home.search.noanilist=false;
             home.search.history.cfgsave();
             clk();
             home.search.init_search();
+            _API.showToast("AniList search only");
             return true;
           }
         }
