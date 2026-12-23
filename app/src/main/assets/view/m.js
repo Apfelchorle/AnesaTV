@@ -4596,20 +4596,47 @@ const _API={
   
   html_class:'',
 
-  /* Wallpapers are not bundled; only local/current images are offered. */
-  wallpaper_base:'',
+  /* Bundled wallpapers/profile pictures are served from the app origin. */
+  wallpaper_base:'/__view/wallpaper/',
   wallpaper_data:[],
   wallpaper_list:function(cb){
-    cb(0);
+    if (_API.wallpaper_data.length>0){
+      cb(_API.wallpaper_data.length);
+      return;
+    }
+    $a(_API.wallpaper_base+'wallpaper.json',function(v){
+      if (v.ok){
+        try{
+          var wd=JSON.parse(v.responseText);
+          if (wd.length>0){
+            _API.wallpaper_data=wd;
+          }
+        }catch(e){}
+      }
+      cb(_API.wallpaper_data.length);
+    });
   },
 
   rplustxt:"R+",
 
-  /* Profile pictures come from AniList/MAL or the bundled placeholder. */
-  ppic_base:'',
+  ppic_base:'/__view/ppic/',
   ppic_data:[],
   ppic_list:function(cb){
-    cb(0);
+    if (_API.ppic_data.length>0){
+      cb(_API.ppic_data.length);
+      return;
+    }
+    $a(_API.ppic_base+'ppic.json',function(v){
+      if (v.ok){
+        try{
+          var wd=JSON.parse(v.responseText);
+          if (wd.length>0){
+            _API.ppic_data=wd;
+          }
+        }catch(e){}
+      }
+      cb(_API.ppic_data.length);
+    });
   },
 
   /*** THEMES ***/
@@ -4640,7 +4667,12 @@ const _API={
     var bg=pb.cfg_data.bgimg.src;
     var main_url='';
     if (bg){
-      main_url=(bg.startsWith("https://")||bg.startsWith("/"))?bg:'';
+      if (bg.startsWith("https://")||bg.startsWith("/")){
+        main_url=bg;
+      }
+      else{
+        main_url=_API.wallpaper_base+bg;
+      }
     }
     if (main_url){
       $('animebg').style.backgroundImage='url('+$imgnl(main_url, screen.width>screen.height?screen.width:screen.height)+')';

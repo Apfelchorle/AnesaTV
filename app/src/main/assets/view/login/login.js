@@ -85,8 +85,8 @@ document.addEventListener('keydown', function (e) {
 
 const login = {
     default_user:null,
-    ppic_base:'',
-    wallpaper_base:'',
+    ppic_base:'/__view/ppic/',
+    wallpaper_base:'/__view/wallpaper/',
     dynamic_wallpaper: 2,
     h: $('animetv'),
     users: [],
@@ -124,10 +124,15 @@ const login = {
     },
     ppimgv: function (id) {
         var usr = login.users[id];
-        if (usr && usr.im){
-            return usr.im;
+        if (usr){
+            if (usr.im){
+                return usr.im;
+            }
+            if (usr.i !== undefined && usr.i !== null){
+                return login.ppic_base+'pic/'+(usr.i)+'.png';
+            }
         }
-        return '/__view/noimg.jpg';
+        return login.ppic_base+'pic/0.png';
     },
     ppimg:function(uid){
         return $imgnl(login.ppimgv(uid),256);
@@ -347,6 +352,27 @@ const login = {
         u.bg='';
         u.theme='';
         u.wp=null;
+        if (login.dynamic_wallpaper>1){
+            try{
+                var cfg=_JSAPI.storeGet(u.u+'pb_cfg',"");
+                if (cfg){
+                    var j=JSON.parse(cfg);
+                    if (j && j.bgimg && j.bgimg.src){
+                        u.bg=j.bgimg.src;
+                        if (u.bg){
+                            var bgurl=(u.bg.startsWith("https://")||u.bg.startsWith("/"))
+                                ? u.bg : login.wallpaper_base+u.bg;
+                            u.wp=$n('img', 'usr_wallpaper hide', {
+                                src:$imgnl(bgurl,screen.width>screen.height?screen.width:screen.height)
+                            }, login.h, '');
+                            u.wp.onload=function(){
+                                this.classList.remove('hide');
+                            };
+                        }
+                    }
+                }
+            }catch(e){}
+        }
         try{
             var itm=_JSAPI.storeGet(u.u+'theme',"theme_dark");
             if (itm){
