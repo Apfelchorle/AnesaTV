@@ -19,6 +19,9 @@ remain stubbed; there is no provider website scraping in the app.
 - TV-style Home / Search / MyList / detail / player UI with AniList and
   MyAnimeList metadata, AniSkip intro/outro ranges and ani.zip artwork resolved
   through the core proxy.
+- Episode playback resolves a matching release, selects the episode file and
+  streams it while downloading; a release picker overrides the automatic choice.
+- Bundled profile pictures and wallpapers served from the app origin.
 - Search public torrent indexes from the UI: Nyaa RSS and AnimeTosho.
 - Add magnet links, `.torrent` URLs or bare infohashes; browse files and stream
   videos directly over a local HTTP Range endpoint while downloading.

@@ -2408,20 +2408,13 @@ var kaas={
 };
 
 /******************* ANIMEKAI *************************/
-if (__SDKAI){
-  // AnimeKai Codex (bundled from amarullz/kaicodex), loaded as its own
-  // script instead of being eval'd in the app context.
-  try{
-    var kc=document.createElement('script');
-    kc.src='/__view/kai_codex.js';
-    kc.onload=function(){
-      try{
-        window.KAICODEX=KAICODEX;
-      }catch(e){}
-    };
-    document.head.appendChild(kc);
-  }catch(e){}
-}
+/* The provider codex asset is removed. Unreachable legacy branches get a
+   harmless stub instead of a ReferenceError. */
+const KAICODEX={
+  enc:function(){return '';},
+  dec:function(){return '{}';},
+  decMega:function(){return '{}';}
+};
 const kai={
   sdns:'1.1.1.1',
   dns:'1.1.1.1',
@@ -4422,7 +4415,7 @@ var clk=__clk_init();
 var torrent_source={
   prefix:'torrent://',
   isTorrentUrl:function(url){
-    return (url+'')===url && url.indexOf(torrent_source.prefix)===0;
+    return (typeof url==='string') && url.indexOf(torrent_source.prefix)===0;
   },
   parseUrl:function(url){
     var raw=(url+'').substring(torrent_source.prefix.length);
@@ -4491,7 +4484,7 @@ var torrent_source={
       rating:d.isAdult?_API.rplustxt:'',
       anilistId:d.id,
       idMal:d.idMal?d.idMal:0,
-      poster:d.coverImage?$img($aimg(d.coverImage)):null,
+      poster:d.coverImage?$img($aimg(d.coverImage)):'/__view/noimg.jpg',
       banner:d.bannerImage?d.bannerImage:null
     };
   },

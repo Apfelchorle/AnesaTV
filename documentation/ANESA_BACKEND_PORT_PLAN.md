@@ -164,6 +164,10 @@ Modules:
 - `discover.rs` — Nyaa RSS and AnimeTosho HTML parsing through the filtered proxy
   client; query trimmed, max 200 chars, limit clamped 1..50, redirects revalidated
   manually, result ordering deterministic when combining sources.
+- `matching.rs` — release-title parsing (group, season, episode/range/batch,
+  resolution, source, audio) and ranking for a media/episode query: bounded title
+  queries, dedupe by infohash, exact-episode over batch, year/quality/seeders/size
+  scoring, and a capped ranked result list.
 - `jni_bridge.rs` — JNI entry points with a bounded core-handle registry (max 8),
   handle validation, lock-free RPC calls, and clamped event-poll timeout.
 - `bin/anesa_sidecar.rs` — loopback HTTP sidecar:
@@ -419,6 +423,8 @@ Commands (`Core::dispatch`):
   fields (`source, title, link, magnet?, torrentUrl?, infoHash?, size, sizeBytes?,
   seeders?, leechers?, downloads?, category?, published?`), source `all|nyaa|
   animetosho`, limit 1..50 clamped.
+- `discover_match {titles, episode?, episode_count?, year?, format?, quality?,
+  limit?}` → ranked release candidates with parsed fields, score and reasons.
 - `proxy_fetch {url, method?, headers?, body?}` → `{status, headers, bodyBase64}`;
   https only, exact-host allowlist, `GET`/`POST`/`HEAD`, safe headers only, bounded
   request/response bodies and every redirect hop revalidated.
@@ -480,11 +486,11 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
 
 Completed locally:
 
-- Restored UI integration: `cargo test --lib` (75 passed, 3 ignored),
+- Restored UI integration: `cargo test --lib` (79 passed, 3 ignored),
   `node --check` on `m.js`, `torrent.js`, login and Electron sources, and a
   `javac` parse of the Android sources (only missing-SDK symbols, no syntax
   errors; no Android SDK/Electron binary is installed here).
-- Rust: `cargo test --lib` (75 passed, 3 ignored), sidecar integration tests
+- Rust: `cargo test --lib` (79 passed, 3 ignored), sidecar integration tests
   (2 passed, including watched-stdin parent-death exit), `cargo check --all-targets`,
   `cargo check --features jni --lib`, and release sidecar build (`npm run build-sidecar`).
 - Rust dependency hardening: `librqbit` uses
