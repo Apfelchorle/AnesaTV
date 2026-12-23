@@ -1,4 +1,4 @@
-# AnimeTV
+# AnimeTV 
 
 AnimeTV is a torrent-first anime streaming app for Android TV, Google TV, Fire TV,
 Android phones and desktops (Windows, Linux, macOS). The renderer is a small bundled
