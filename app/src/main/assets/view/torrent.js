@@ -1963,7 +1963,7 @@
 
     addRow(list, {
       title: "Torrent Port",
-      subtitle: "TCP/UDP listen port (0 = random, 1-65535)",
+      subtitle: "TCP/UDP listen port (0 = loopback-only random, 1-65535 = all interfaces)",
       value: String(cs.torrentPort),
       onPrimary: function () {
         promptText("Torrent Port", "Enter port (0-65535):", 5, String(cs.torrentPort), function (val) {

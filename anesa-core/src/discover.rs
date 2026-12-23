@@ -214,8 +214,10 @@ pub fn parse_nyaa_rss(xml: &str, limit: usize) -> Result<Vec<DiscoveryResult>, S
             }
             Ok(Event::Text(e)) => {
                 if in_item && !current_tag.is_empty() {
-                    if let Ok(text) = e.unescape() {
-                        text_buf.push_str(text.as_ref());
+                    if let Ok(decoded) = e.xml10_content() {
+                        if let Ok(text) = quick_xml::escape::unescape(&decoded) {
+                            text_buf.push_str(text.as_ref());
+                        }
                     }
                 }
             }

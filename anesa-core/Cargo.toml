@@ -25,7 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 log = "0.4"
-librqbit = "9"
+librqbit = { version = "9", default-features = false, features = ["http-api-client", "rust-tls"] }
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tokio-util = "0.7"
@@ -43,12 +43,27 @@ bendy = "0.6"
 mainline = "8"
 natpmp = { version = "0.5", features = ["tokio"] }
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
-quick-xml = "0.37"
+quick-xml = "0.41"
 regex = "1"
 jni = { version = "0.21", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[patch.crates-io]
+# librqbit-utp 0.7.0 requires ringbuf ^0.4, which is affected by
+# RUSTSEC-2026-0293. The source is API-compatible with ringbuf 0.5.2+, so this
+# local copy only raises the dependency floor. Upstream librqbit-utp is
+# Apache-2.0; see vendor/librqbit-utp/PATCHES.md.
+librqbit-utp = { path = "vendor/librqbit-utp" }
+# Same approach for librqbit-dht 9.1.0: replace the unmaintained chrono
+# timestamp (RUSTSEC-2026-0543) with std::time::SystemTime. DHT stays disabled
+# at runtime, and peer-store timestamps are not used for any logic here.
+librqbit-dht = { path = "vendor/librqbit-dht" }
+# netlink-packet-utils 0.5.2 (pulled in by natpmp/netdev) uses the
+# unmaintained paste crate (RUSTSEC-2024-0436). Point it at the maintained
+# pastey drop-in fork while keeping the same crate API.
+netlink-packet-utils = { path = "vendor/netlink-packet-utils" }
 
 [profile.release]
 opt-level = 3

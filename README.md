@@ -98,10 +98,11 @@ not be treated as an absolute guarantee.
   globally routable IPs. DHT and local service discovery are disabled, UDP and other
   non-HTTP(S) trackers are stripped from magnets and `.torrent` files, a local P2P
   blocklist rejects non-public peer ranges, and remote `.torrent`/discovery fetches
-  revalidate every redirect hop. The configured torrent listen port accepts
-  BitTorrent peer connections (IPv4) with automatic UPnP forwarding off; explicit
-  incoming-connection probes use temporary NAT mappings and a DHT probe node by
-  user action only.
+  revalidate every redirect hop. The default torrent listen port (`0`) binds
+  loopback only (`127.0.0.1:0`); setting an explicit port (`1–65535`) binds IPv4
+  all-interfaces (`0.0.0.0:<port>`) for router-forwarded inbound peers, with
+  automatic UPnP forwarding off. Explicit incoming-connection probes use temporary
+  NAT mappings and a DHT probe node by user action only.
 - **Stream server:** bound to `127.0.0.1` on an ephemeral port, guarded by a random
   per-session token, serves only known torrent files/chunks by infohash and file id,
   supports HTTP Range, caps concurrent streams and sanitizes MIME/filename headers.

@@ -1440,6 +1440,19 @@ impl TorrentBackend for RqbitBackend {
     }
 }
 
+/// Bind the BitTorrent peer listener to loopback unless the user explicitly
+/// chose a fixed port. The ephemeral default port should not expose the peer
+/// protocol to the LAN, while an explicit port keeps inbound peers working for
+/// users who forward it on their router.
+fn torrent_listen_addr(port: u16) -> SocketAddr {
+    let ip = if port == 0 {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    SocketAddr::from((ip, port))
+}
+
 /// Start the librqbit session and the local streaming HTTP server.
 pub async fn start_rqbit(
     settings: ClientSettings,
@@ -1498,7 +1511,7 @@ pub async fn start_rqbit(
         },
         peer_limit: Some(settings.max_conns.max(1)),
         listen: Some(ListenerOptions {
-            listen_addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, settings.torrent_port)),
+            listen_addr: torrent_listen_addr(settings.torrent_port),
             enable_upnp_port_forwarding: false,
             ipv4_only: true,
             ..Default::default()
@@ -1556,9 +1569,22 @@ pub async fn start_rqbit(
 
 #[cfg(test)]
 mod tests {
-    use super::{looks_like_matroska, should_stream};
+    use super::{looks_like_matroska, should_stream, torrent_listen_addr};
     use std::io::Write;
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
+
+    #[test]
+    fn default_torrent_port_stays_loopback_only() {
+        assert_eq!(
+            torrent_listen_addr(0),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+        );
+        assert_eq!(
+            torrent_listen_addr(6881),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 6881))
+        );
+    }
 
     #[test]
     fn streaming_only_applies_to_foreground_downloads() {

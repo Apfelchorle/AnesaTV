@@ -113,7 +113,9 @@ Modules:
   only loopback clients, handles CONNECT only (no BIND/UDP ASSOCIATE), resolves
   domain names through the core's public resolver, pins the vetted IP literal before
   connecting (DNS rebinding defense), rejects non-public destinations, caps
-  concurrent connections (128), and bounds handshake/connect time.
+  concurrent connections (128), bounds handshake/connect time, and half-closes and
+  drains unread request bytes after error replies so TCP RSTs (notably on Windows)
+  do not drop the SOCKS error response.
 - `net/nat.rs` / `net/probe.rs` — explicit incoming-connection probe only: binds a
   temporary DHT node on a public-filtered socket, requests short-lived NAT-PMP/UPnP
   mappings, announces a test infohash and waits up to 30 s for a public peer request.
@@ -129,6 +131,9 @@ Modules:
 - `torrent/rqbit.rs` — librqbit session with:
   - DHT disabled (`dht: None`), local service discovery disabled, UPnP disabled;
   - loopback SOCKS5 egress proxy configured in session `connect` options;
+  - peer listener binds `127.0.0.1:0` by default (`torrent_port == 0`) to avoid
+    exposing the peer protocol to the LAN; an explicitly configured port binds
+    `0.0.0.0:<port>` (IPv4) for router-forwarded inbound peers;
   - locally generated `file://` P2P blocklist derived from `P2P_BLOCKLIST_RANGES`;
   - per-torrent peer limit / rate limits from validated settings;
   - streaming download selection, file list cap (`10_000` files), metadata parse
@@ -434,9 +439,19 @@ public session option; `torrentSpeed` is MiB/s (`<= 0` unlimited); defaults:
 
 Completed locally:
 
-- Rust: `cargo test --lib` (69 passed, 3 ignored), sidecar integration tests
+- Rust: `cargo test --lib` (70 passed, 3 ignored), sidecar integration tests
   (2 passed, including watched-stdin parent-death exit), `cargo check --all-targets`,
-  `cargo check --features jni --lib`.
+  `cargo check --features jni --lib`, and release sidecar build (`npm run build-sidecar`).
+- Rust dependency hardening: `librqbit` uses
+  `default-features = false, features = ["http-api-client", "rust-tls"]` (dropping
+  `crypto-hash`); `quick-xml` upgraded to `0.41`; `[patch.crates-io]` patches in
+  `anesa-core/vendor/` raise `librqbit-utp`'s `ringbuf` floor to `0.5.2`
+  (RUSTSEC-2026-0293), replace `librqbit-dht`'s `chrono` peer-store timestamp with
+  `std::time::SystemTime` (RUSTSEC-2026-0543), and alias `netlink-packet-utils`'s
+  `paste` dependency to `pastey` (RUSTSEC-2024-0436). `cargo tree` confirms
+  `crypto-hash`, `paste`, `ringbuf 0.4.x`, and `chrono` are absent from the
+  compiled dependency graph (`chrono` remains in `Cargo.lock` only as an unenabled
+  optional dependency of `serde_with`).
 - Electron 45.8.2 smoke under Xvfb: UI boots at `https://1.1.1.1/__view/main.html`,
   sidecar starts/streams port, local fonts load, `_JSAPI` allowlist rejects unknown
   methods, permission permission checks are denied, `window.open` returns null,
@@ -480,7 +495,7 @@ Remaining verification:
 | Electron IPC abuse from compromised renderer | Main-frame + sender + exact URL validation, method allowlist, sandboxed renderer, preload main-frame only, permissions/downloads/popups/webviews denied. |
 | Sidecar hijack / binary replacement | Loopback bind + random bearer token + constant-time auth + strict binary ownership/executable checks + 0700 config/data dirs + 1 MiB limits. |
 | Orphaned sidecar / inherited Electron descriptors | Unix startup closes inherited non-stdio fds before runtime setup; `--watch-stdin` graceful exit on parent pipe EOF; verified no listeners remain after `SIGKILL` of the parent. |
-| Torrent peer ingress port | Only the BitTorrent peer listener uses the configured torrent port on `0.0.0.0` (IPv4); stream/API servers stay loopback-only, automatic UPnP is off, and only a user-triggered incoming probe temporarily maps ports/announces a test infohash. |
+| Torrent peer ingress port | When `torrent_port == 0` (default), the BitTorrent peer listener binds `127.0.0.1:0` (loopback only); an explicitly configured port binds `0.0.0.0:<port>` (IPv4). Stream/API servers stay loopback-only, automatic UPnP is off, and only a user-triggered incoming probe temporarily maps ports/announces a test infohash. |
 | Local web pages probing loopback stream server | Per-session token in path + no wildcard CORS + loopback-only bind; Electron proxy only exposes active validated stream route; Android ExoPlayer only accepts pinned stream port/path. |
 | Android WebView file/asset traversal | Interceptor serves only `GET/HEAD /__view/*` with normalized segments and APK asset root; everything else 404s. |
 | Sideloaded partial UI / legacy assets | Old assets deleted in this change; package scripts ignore dev/build directories; asar verified in packaging test. |

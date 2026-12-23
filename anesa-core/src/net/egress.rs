@@ -137,6 +137,25 @@ async fn send_reply(stream: &mut TcpStream, code: u8) -> std::io::Result<()> {
         .await
 }
 
+async fn reject_and_close(stream: &mut TcpStream, code: u8) -> std::io::Result<()> {
+    send_reply(stream, code).await?;
+    // Half-close after the reply and drain any request bytes the client already
+    // sent. Closing a socket with unread data triggers a TCP RST (notably on
+    // Windows), which can make the client lose the SOCKS error reply.
+    let _ = stream.shutdown().await;
+    let mut discard = [0u8; 256];
+    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            match stream.read(&mut discard).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
+    Ok(())
+}
+
 fn reply_code_for(error: &str) -> u8 {
     if error == "blocked" {
         0x02 // connection not allowed by ruleset
@@ -170,7 +189,7 @@ async fn handle_connection(mut stream: TcpStream, net: NetHandle) -> std::io::Re
     let address_type = header[3];
     if command != 0x01 {
         // Only CONNECT is supported; BIND and UDP ASSOCIATE are refused.
-        send_reply(&mut stream, 0x07).await?;
+        reject_and_close(&mut stream, 0x07).await?;
         return Ok(());
     }
 
@@ -189,23 +208,23 @@ async fn handle_connection(mut stream: TcpStream, net: NetHandle) -> std::io::Re
             let mut len = [0u8; 1];
             read_timeout(&mut stream, &mut len).await?;
             if len[0] == 0 || len[0] as usize > MAX_DOMAIN_LEN {
-                send_reply(&mut stream, 0x02).await?;
+                reject_and_close(&mut stream, 0x02).await?;
                 return Ok(());
             }
             let mut name = vec![0u8; len[0] as usize];
             read_timeout(&mut stream, &mut name).await?;
             let Ok(name) = String::from_utf8(name) else {
-                send_reply(&mut stream, 0x02).await?;
+                reject_and_close(&mut stream, 0x02).await?;
                 return Ok(());
             };
             if name.is_empty() || name.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-                send_reply(&mut stream, 0x02).await?;
+                reject_and_close(&mut stream, 0x02).await?;
                 return Ok(());
             }
             Destination::Domain(name)
         }
         _ => {
-            send_reply(&mut stream, 0x08).await?;
+            reject_and_close(&mut stream, 0x08).await?;
             return Ok(());
         }
     };
@@ -214,14 +233,14 @@ async fn handle_connection(mut stream: TcpStream, net: NetHandle) -> std::io::Re
     read_timeout(&mut stream, &mut port_bytes).await?;
     let port = u16::from_be_bytes(port_bytes);
     if port == 0 {
-        send_reply(&mut stream, 0x02).await?;
+        reject_and_close(&mut stream, 0x02).await?;
         return Ok(());
     }
 
     let mut upstream = match connect_destination(&net, &destination, port).await {
         Ok(stream) => stream,
         Err(error) => {
-            send_reply(&mut stream, reply_code_for(&error)).await?;
+            reject_and_close(&mut stream, reply_code_for(&error)).await?;
             return Ok(());
         }
     };
