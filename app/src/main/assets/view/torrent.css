@@ -351,6 +351,25 @@
   color: #9e91ad;
   margin: 1vw 0 0.45vw;
 }
+.anesa_group_header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1vw;
+  margin: 1.2vw 0 0.45vw;
+  padding: 0 0.2vw;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 0.35vw;
+}
+.anesa_group_title {
+  font-size: var(--fs-14vw, 1.4vw);
+  font-weight: bold;
+  color: #fff;
+}
+.anesa_group_sub {
+  font-size: var(--fs-10vw);
+  color: #9e91ad;
+}
 .anesa_empty {
   padding: 2vw;
   text-align: center;

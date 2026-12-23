@@ -11,12 +11,11 @@
   var CALL_TIMEOUT_MS = 130000;
   var ACTIVE_POLL_MS = 1800;
   var CONTROLS_HIDE_MS = 4000;
-  var TABS = ["search", "active", "library", "settings"];
+  var TABS = ["search", "active", "library"];
   var TAB_LABELS = {
     search: "Search",
     active: "Active",
-    library: "Library",
-    settings: "Settings"
+    library: "Downloads"
   };
   var VIDEO_EXTS = [
     ".mkv", ".mp4", ".m4v", ".webm", ".mov", ".avi",
@@ -108,7 +107,12 @@
     selectedTrack: null, // null = off, number = trackNumber
     cuesByFile: {}, // "hash:id" -> array of { text, time, duration, trackNumber }
     lastSubText: "",
-    lastSubAlign: ""
+    lastSubAlign: "",
+    media: null,
+    episode: 0,
+    matchCandidates: [],
+    skipRanges: [],
+    lastSkipLabel: null
   };
 
   var dom = {
@@ -605,6 +609,17 @@
     var subBtn = mkBtn("Subtitles", "subtitles", function () { openSubtitleMenu(); });
     ctrlRow.appendChild(subBtn);
     dom.playerSubBtn = subBtn;
+
+    var skipBtn = mkBtn("Skip", "fast_forward", function () { skipActiveRange(); });
+    skipBtn.style.display = "none";
+    ctrlRow.appendChild(skipBtn);
+    dom.playerSkipBtn = skipBtn;
+
+    var srcBtn = mkBtn("Sources", "swap_horiz", function () { openReleasePicker(); });
+    srcBtn.style.display = "none";
+    ctrlRow.appendChild(srcBtn);
+    dom.playerSourcesBtn = srcBtn;
+
     bottom.appendChild(ctrlRow);
 
     controls.appendChild(bottom);
@@ -701,8 +716,7 @@
       loadActive(force);
     } else if (tab === "library") {
       loadLibrary();
-    } else if (tab === "settings") {
-      loadSettings();
+      loadActive(force);
     }
   }
 
@@ -1073,8 +1087,6 @@
       renderActiveTab();
     } else if (state.tab === "library") {
       renderLibraryTab();
-    } else if (state.tab === "settings") {
-      renderSettingsTab();
     }
 
     if (currentRows.length > 0) {
@@ -1276,6 +1288,49 @@
     }
   }
 
+  function getMediaIndex() {
+    try {
+      var parsed = JSON.parse(_JSAPI.storeGet("torrent_media_index", "{}"));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function rememberMedia(media) {
+    if (!media || !media.id) return;
+    try {
+      var index = getMediaIndex();
+      index[String(media.id)] = {
+        title: media.title || "Anime",
+        cover: media.coverImage
+          ? (media.coverImage.large || media.coverImage.medium || "")
+          : ""
+      };
+      _JSAPI.storeSet("torrent_media_index", JSON.stringify(index));
+    } catch (e) {}
+  }
+
+  function playLibraryEntry(entry) {
+    if (!entry || !entry.hash) return Promise.resolve(null);
+    return callBackend("add_torrent", {
+      id: entry.hash,
+      media_id: Number(entry.mediaId) || 0,
+      episode: Number(entry.episode) || 1,
+      background: false
+    }).then(function (files) {
+      var file = pickEpisodeFile(files, Number(entry.episode) || 1);
+      if (!file) {
+        toast("No playable file in this torrent");
+        return null;
+      }
+      return callBackend("status", {}).then(function () {
+        openPlayer(file);
+        return file;
+      });
+    });
+  }
+
   function renderActiveTab() {
     if (state.activeLoading) {
       dom.pane.appendChild(el("div", "anesa_empty", "Loading active torrents…"));
@@ -1370,52 +1425,86 @@
     var list = el("div", "anesa_list");
     dom.pane.appendChild(list);
 
+    var mediaIndex = getMediaIndex();
+    var groups = {};
+    var groupOrder = [];
     state.library.forEach(function (entry) {
-      var subNodes = [];
-      if (entry.background) subNodes.push(el("span", "anesa_badge bg", "Background"));
-      subNodes.push(el("span", "", Math.round((entry.progress || 0) * 100) + "%"));
-      subNodes.push(el("span", "", fmtBytes(entry.size)));
-      subNodes.push(el("span", "", (entry.files || 0) + " file(s)"));
-      if (entry.date) {
-        subNodes.push(el("span", "", new Date(entry.date).toLocaleDateString()));
+      var key = String(entry.mediaId || 0);
+      if (!groups[key]) {
+        groups[key] = [];
+        groupOrder.push(key);
       }
+      groups[key].push(entry);
+    });
 
-      var openFiles = function () {
-        addTorrent(entry.hash, {
-          mediaId: entry.mediaId || 0,
-          episode: entry.episode || 0,
-          title: entry.name || shortHash(entry.hash),
-          hash: entry.hash
-        });
-      };
+    groupOrder.forEach(function (key) {
+      var entries = groups[key].slice().sort(function (a, b) {
+        return (Number(a.episode) || 0) - (Number(b.episode) || 0);
+      });
+      var meta = mediaIndex[key];
+      var groupTitle = meta && meta.title
+        ? meta.title
+        : (entries[0].name || shortHash(entries[0].hash));
+      var header = el("div", "anesa_group_header");
+      header.appendChild(el("div", "anesa_group_title", groupTitle));
+      header.appendChild(el("div", "anesa_group_sub", entries.length + " episode(s)"));
+      dom.pane.appendChild(header);
+      var glist = el("div", "anesa_list");
+      dom.pane.appendChild(glist);
 
-      var menuItems = [
-        { id: "files", icon: "folder_open", title: "Open Files" },
-        { id: "rescan", icon: "refresh", title: "Rescan" }
-      ];
-      if (entry.background) {
-        menuItems.push({ id: "remove_bg", icon: "stop_circle", title: "Remove Background" });
-      }
-      menuItems.push({ id: "details", icon: "info", title: "Details" });
-      menuItems.push({ id: "delete", icon: "delete", title: "Delete" });
-
-      addRow(list, {
-        title: entry.name || shortHash(entry.hash),
-        subNodes: subNodes,
-        progress: Number(entry.progress) || 0,
-        actions: [
-          { label: "Info", run: function () { openTorrentDetails(entry.hash, entry.name); } },
-          { label: "Del", danger: true, run: function () { torrentAction("delete", entry.hash, entry.name); } }
-        ],
-        onPrimary: openFiles,
-        onMenu: function () {
-          showMenu(entry.name || shortHash(entry.hash), menuItems, function (choice) {
-            if (!choice) return;
-            if (choice.id === "files") openFiles();
-            else if (choice.id === "details") openTorrentDetails(entry.hash, entry.name);
-            else torrentAction(choice.id, entry.hash, entry.name);
-          });
+      entries.forEach(function (entry) {
+        var subNodes = [];
+        if (entry.background) subNodes.push(el("span", "anesa_badge bg", "Background"));
+        subNodes.push(el("span", "", Math.round((entry.progress || 0) * 100) + "%"));
+        subNodes.push(el("span", "", fmtBytes(entry.size)));
+        if (entry.date) {
+          subNodes.push(el("span", "", new Date(entry.date).toLocaleDateString()));
         }
+
+        var openFiles = function () {
+          addTorrent(entry.hash, {
+            mediaId: entry.mediaId || 0,
+            episode: entry.episode || 0,
+            title: entry.name || shortHash(entry.hash),
+            hash: entry.hash
+          });
+        };
+        var play = function () {
+          playLibraryEntry(entry).catch(function (err) {
+            toast("Playback failed: " + normalizeError(err));
+          });
+        };
+
+        var menuItems = [
+          { id: "play", icon: "play_arrow", title: "Play Episode" },
+          { id: "files", icon: "folder_open", title: "Open Files" },
+          { id: "rescan", icon: "refresh", title: "Rescan" }
+        ];
+        if (entry.background) {
+          menuItems.push({ id: "remove_bg", icon: "stop_circle", title: "Remove Background" });
+        }
+        menuItems.push({ id: "details", icon: "info", title: "Details" });
+        menuItems.push({ id: "delete", icon: "delete", title: "Delete" });
+
+        addRow(glist, {
+          title: "EP-" + (entry.episode || "?") + " · " + (entry.name || shortHash(entry.hash)),
+          subNodes: subNodes,
+          progress: Number(entry.progress) || 0,
+          actions: [
+            { label: "Play", run: play },
+            { label: "Info", run: function () { openTorrentDetails(entry.hash, entry.name); } }
+          ],
+          onPrimary: play,
+          onMenu: function () {
+            showMenu(entry.name || shortHash(entry.hash), menuItems, function (choice) {
+              if (!choice) return;
+              if (choice.id === "play") play();
+              else if (choice.id === "files") openFiles();
+              else if (choice.id === "details") openTorrentDetails(entry.hash, entry.name);
+              else torrentAction(choice.id, entry.hash, entry.name);
+            });
+          }
+        });
       });
     });
 
@@ -1868,6 +1957,252 @@
     renderActiveSubtitle();
   }
 
+  // ------------------- Episode torrent resolution -------------------
+
+  function releaseIdentifier(release) {
+    if (!release) return "";
+    return release.magnet || release.torrentUrl || release.infoHash || "";
+  }
+
+  function releaseStoreKey(mediaId, episode) {
+    return "torrent_release_" + mediaId + "_" + episode;
+  }
+
+  function storedRelease(mediaId, episode) {
+    try {
+      return _JSAPI.storeGet(releaseStoreKey(mediaId, episode), "");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function rememberRelease(mediaId, episode, identifier) {
+    try {
+      _JSAPI.storeSet(releaseStoreKey(mediaId, episode), String(identifier || ""));
+    } catch (e) {}
+  }
+
+  function releaseLabel(release) {
+    var bits = [];
+    var parsed = release.parsed || {};
+    if (parsed.resolution) bits.push(parsed.resolution + "p");
+    if (parsed.group) bits.push(parsed.group);
+    if (parsed.batch) bits.push("batch");
+    if (release.seeders != null) bits.push(release.seeders + " seeds");
+    if (release.size) bits.push(release.size);
+    var prefix = bits.length ? "[" + bits.join("] [") + "] " : "";
+    return esc(prefix + (release.title || "Untitled release"));
+  }
+
+  function chooseRelease(results) {
+    return new Promise(function (resolve) {
+      if (!results || !results.length) {
+        resolve(null);
+        return;
+      }
+      var labels = results.map(releaseLabel);
+      if (typeof listOrder !== "undefined" && listOrder && listOrder.showList) {
+        listOrder.showList("Select Release", labels, 0, function (selected) {
+          resolve(selected == null ? null : results[selected]);
+        }, true, "", true);
+      } else {
+        resolve(results[0]);
+      }
+    });
+  }
+
+  function matchTorrent(media, episode) {
+    var titles = media && media.titles && media.titles.length
+      ? media.titles
+      : [media && media.title];
+    titles = titles.filter(function (title) {
+      return title && String(title).trim().length >= 3;
+    });
+    return callBackend("discover_match", {
+      titles: titles,
+      episode: episode,
+      episode_count: (media && media.episodeCount) || 0,
+      year: (media && media.year) || 0,
+      format: (media && media.format) || "TV",
+      quality: 1080,
+      limit: 20
+    });
+  }
+
+  function parseFileEpisode(name) {
+    var text = String(name || "");
+    var m = text.match(/S\d{1,2}E(\d{1,4})/i);
+    if (m) return { start: Number(m[1]), end: Number(m[1]) };
+    m = text.match(/(?:^|[\s\[\(])(\d{1,4})\s*[-~]\s*(\d{1,4})(?:v\d)?(?:[\s\]\)]|$)/);
+    if (m && Number(m[1]) < 1900 && Number(m[2]) < 1900) {
+      return { start: Number(m[1]), end: Number(m[2]) };
+    }
+    m = text.match(/\s-\s(\d{1,4})(?:v\d)?(?:\s|\[|\(|$)/) ||
+      text.match(/\bE(?:P)?\s?(\d{1,4})(?:v\d)?\b/i) ||
+      text.match(/\[(\d{1,4})(?:v\d)?\]/) ||
+      text.match(/(?:^|\s)(\d{1,4})(?:v\d)?\s*(?:\[|\(|$)/);
+    if (m) {
+      var ep = Number(m[1]);
+      if (ep > 0 && ep < 1900) return { start: ep, end: ep };
+    }
+    return null;
+  }
+
+  function pickEpisodeFile(files, episode) {
+    var videos = (files || []).filter(isVideoFile);
+    if (!videos.length) return null;
+    var exact = [];
+    var ranges = [];
+    for (var i = 0; i < videos.length; i++) {
+      var parsed = parseFileEpisode(videos[i].name || videos[i].path || "");
+      if (!parsed) continue;
+      if (parsed.start === episode && parsed.end === episode) exact.push(videos[i]);
+      else if (parsed.start <= episode && parsed.end >= episode) ranges.push(videos[i]);
+    }
+    var bySize = function (a, b) { return (Number(b.size) || 0) - (Number(a.size) || 0); };
+    if (exact.length) return exact.sort(bySize)[0];
+    if (ranges.length) return ranges.sort(bySize)[0];
+    /* A single video is unambiguous; never guess inside a multi-file batch. */
+    if (videos.length === 1) return videos[0];
+    return null;
+  }
+
+  function startRelease(media, episode, release, candidates) {
+    var identifier = releaseIdentifier(release);
+    if (!identifier) {
+      toast("This release has no usable torrent link");
+      return Promise.resolve(null);
+    }
+    toast("Starting torrent stream...");
+    return callBackend("add_torrent", {
+      id: identifier,
+      media_id: media.id,
+      episode: episode,
+      background: false
+    }).then(function (files) {
+      var file = pickEpisodeFile(files, episode);
+      if (!file || !file.url) {
+        throw new Error("No playable video file for episode " + episode);
+      }
+      rememberRelease(media.id, episode, release.infoHash || identifier);
+      rememberMedia(media);
+      /* Refresh the active stream port before the native player validates
+         the loopback URL. */
+      return callBackend("status", {}).then(function () {
+        openPlayer(file);
+        player.media = media;
+        player.episode = episode;
+        player.matchCandidates = candidates || [release];
+        if (dom.playerSourcesBtn) {
+          dom.playerSourcesBtn.style.display =
+            player.matchCandidates.length > 1 ? "" : "none";
+        }
+        updatePlayerUi();
+        fetchSkipRanges(media, episode);
+        return file;
+      });
+    });
+  }
+
+  function playEpisode(media, episode, forcePicker) {
+    if (!media || !media.id) {
+      toast("Missing anime data");
+      return Promise.resolve(null);
+    }
+    episode = Math.max(1, Number(episode) || 1);
+    toast("Searching episode " + episode + " torrent...");
+    return matchTorrent(media, episode).then(function (results) {
+      if (!results || !results.length) {
+        toast("No torrent found for episode " + episode);
+        return null;
+      }
+      var remembered = storedRelease(media.id, episode);
+      var chosen = null;
+      if (remembered) {
+        for (var i = 0; i < results.length; i++) {
+          var key = results[i].infoHash || releaseIdentifier(results[i]);
+          if (key && String(key) === remembered) {
+            chosen = results[i];
+            break;
+          }
+        }
+      }
+      if (forcePicker) {
+        return chooseRelease(results).then(function (picked) {
+          if (!picked) return null;
+          return startRelease(media, episode, picked, results);
+        });
+      }
+      return startRelease(media, episode, chosen || results[0], results);
+    }).catch(function (err) {
+      toast("Torrent playback failed: " + normalizeError(err));
+      return null;
+    });
+  }
+
+  function openReleasePicker() {
+    if (!player.matchCandidates || !player.matchCandidates.length) return;
+    var media = player.media;
+    var episode = player.episode;
+    var candidates = player.matchCandidates;
+    chooseRelease(candidates).then(function (release) {
+      if (!release) return;
+      closePlayer();
+      startRelease(media, episode, release, candidates).catch(function (err) {
+        toast("Failed to switch release: " + normalizeError(err));
+      });
+    });
+  }
+
+  function fetchSkipRanges(media, episode) {
+    player.skipRanges = [];
+    player.lastSkipLabel = null;
+    if (!media || !media.idMal || !episode) return;
+    var url = "https://api.aniskip.com/v2/skip-times/" + media.idMal + "/" + episode +
+      "?episodeLength=0&types%5B%5D=ed&types%5B%5D=mixed-ed&types%5B%5D=mixed-op&types%5B%5D=op&types%5B%5D=recap";
+    callBackend("proxy_fetch", { url: url, method: "GET" }).then(function (res) {
+      if (!res || res.status !== 200 || !res.bodyBase64) return;
+      var text;
+      try {
+        text = atob(res.bodyBase64);
+      } catch (e) {
+        return;
+      }
+      var data;
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        return;
+      }
+      if (!data || !data.found || !data.results) return;
+      for (var i = 0; i < data.results.length; i++) {
+        var item = data.results[i] || {};
+        var interval = item.interval || {};
+        var start = Number(interval.startTime);
+        var end = Number(interval.endTime);
+        if (!(end > start)) continue;
+        var label = "Skip";
+        if (item.skipType === "op" || item.skipType === "mixed-op") label = "Skip Intro";
+        else if (item.skipType === "ed" || item.skipType === "mixed-ed") label = "Skip Outro";
+        player.skipRanges.push({ start: start * 1000, end: end * 1000, label: label });
+      }
+    }).catch(function () {});
+  }
+
+  function activeSkipRange() {
+    var pos = player.posMs;
+    for (var i = 0; i < player.skipRanges.length; i++) {
+      var range = player.skipRanges[i];
+      if (pos >= range.start - 1500 && pos <= range.end) return range;
+    }
+    return null;
+  }
+
+  function skipActiveRange() {
+    var range = activeSkipRange();
+    if (range) seekToMs(range.end + 500);
+  }
+
   function openPlayer(file) {
     if (!file || !file.url) {
       toast("Missing stream URL");
@@ -1892,6 +2227,13 @@
     player.selectedTrack = null;
     player.lastSubText = "";
     player.lastSubAlign = "";
+    player.media = null;
+    player.episode = 0;
+    player.matchCandidates = [];
+    player.skipRanges = [];
+    player.lastSkipLabel = null;
+    if (dom.playerSourcesBtn) dom.playerSourcesBtn.style.display = "none";
+    if (dom.playerSkipBtn) dom.playerSkipBtn.style.display = "none";
 
     dom.playerTitle.textContent = player.title;
     dom.subLayer.innerHTML = "";
@@ -2036,6 +2378,19 @@
       } else {
         dom.playerPlayBtn.appendChild(iconEl("play_arrow"));
         dom.playerPlayBtn.appendChild(document.createTextNode("Play"));
+      }
+    }
+    if (dom.playerSkipBtn) {
+      var range = activeSkipRange();
+      var label = range ? range.label : "";
+      if (label !== player.lastSkipLabel) {
+        player.lastSkipLabel = label;
+        dom.playerSkipBtn.style.display = label ? "" : "none";
+        if (label) {
+          dom.playerSkipBtn.innerHTML = "";
+          dom.playerSkipBtn.appendChild(iconEl("fast_forward"));
+          dom.playerSkipBtn.appendChild(document.createTextNode(label));
+        }
       }
     }
     updateSubtitleLabel();
@@ -2338,6 +2693,24 @@
     open: open,
     close: close,
     onKey: onKey,
-    isOpen: function () { return state.open || player.open; }
+    onBackPressed: function () {
+      return onKey(typeof KBACK !== "undefined" ? KBACK : 27);
+    },
+    isOpen: function () { return state.open || player.open; },
+    call: callBackend,
+    clientDefaults: function () { return mergeClientSettings(null); },
+    playEpisode: playEpisode,
+    pickEpisode: function (media, episode) {
+      return playEpisode(media, episode, true);
+    },
+    playLibrary: playLibraryEntry,
+    getDownloads: function () {
+      return Promise.all([
+        callBackend("torrent_active", {}).catch(function () { return []; }),
+        callBackend("torrent_library", {}).catch(function () { return []; })
+      ]).then(function (out) {
+        return { active: out[0] || [], library: out[1] || [] };
+      });
+    }
   };
 })();

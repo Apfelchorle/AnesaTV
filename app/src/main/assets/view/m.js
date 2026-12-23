@@ -18,17 +18,8 @@ var _LS=(function(){
 })();
 /* const _DNS="9anime.to"; */
 const __DNS=('_JSAPI' in window)?_JSAPI.dns():"1.1.1.1";
-const __SD=('_JSAPI' in window)?_JSAPI.getSd():1;
-
-/* Change Removed Sources */
-if (__SD==2){
-  _JSAPI.setSd(1);
-  _JSAPI.reloadHome();
-}
-if (__SD==4){
-  _JSAPI.setSd(3);
-  _JSAPI.reloadHome();
-}
+/* Torrent playback is the only source in this build. */
+const __SD=1;
 
 /* Source Constants */
 const __SDKAI=(__SD==1);
@@ -43,20 +34,8 @@ var _USE_TOUCH=true;
 var _TOUCH=false;
 var _ISELECTRON=('isElectron' in _JSAPI);
 
-const __SOURCE_NAME=[
-  'AnimeKAI', 'Anix', 'Hianime', 'Aniwatch', 'Animeflix', 'KickAss', 'Gojo', 'Miruro'
-];
-
-const __SOURCE_DOMAINS=[
-  ['1.1.1.1' ,'1.1.1.1'],
-  ['1.1.1.1','1.1.1.1','1.1.1.1','1.1.1.1'], // rip
-  ['1.1.1.1','1.1.1.1','1.1.1.1', '1.1.1.1','1.1.1.1'],
-  ['1.1.1.1'],
-  ['1.1.1.1','1.1.1.1','1.1.1.1'], // rip
-  ['1.1.1.1','1.1.1.1','1.1.1.1'],
-  ['1.1.1.1'],
-  ['1.1.1.1']
-];
+const __SOURCE_NAME=['Torrent'];
+const __SOURCE_DOMAINS=[['1.1.1.1']];
 
 /* video res change */
 var __VIDRESW=0;
@@ -4437,6 +4416,147 @@ function __clk_init(){
 }
 var clk=__clk_init();
 
+/*************************** TORRENT SOURCE ***************************/
+/* The only playback source: AniList metadata plus the anesa-core torrent
+   backend. Release search/playback is handled by AnesaUI (torrent.js). */
+var torrent_source={
+  prefix:'torrent://',
+  isTorrentUrl:function(url){
+    return (url+'')===url && url.indexOf(torrent_source.prefix)===0;
+  },
+  parseUrl:function(url){
+    var raw=(url+'').substring(torrent_source.prefix.length);
+    var parts=raw.split('#');
+    return {
+      id:toInt(parts[0]),
+      ep:(parts.length>1)?toInt(parts[1]):0
+    };
+  },
+  displayTitle:function(d){
+    if (!d||!d.title){
+      return 'Unknown';
+    }
+    return d.title.english||d.title.romaji||d.title.native||'Unknown';
+  },
+  titles:function(d){
+    var out=[];
+    function add(value){
+      if (value && typeof value==='string' && value.length>1 && out.indexOf(value)===-1){
+        out.push(value);
+      }
+    }
+    if (d&&d.title){
+      add(d.title.romaji);
+      add(d.title.english);
+      add(d.title.native);
+    }
+    if (d&&d.synonyms){
+      for (var i=0;i<d.synonyms.length;i++){
+        add(d.synonyms[i]);
+      }
+    }
+    return out.slice(0,12);
+  },
+  episodeCount:function(d){
+    var episodes=toInt(d?d.episodes:0);
+    if (!episodes && d && d.nextAiringEpisode){
+      episodes=Math.max(0,toInt(d.nextAiringEpisode.episode)-1);
+    }
+    return episodes>0?episodes:1;
+  },
+  matchMedia:function(d){
+    return {
+      id:d.id,
+      idMal:d.idMal?d.idMal:0,
+      title:torrent_source.displayTitle(d),
+      titles:torrent_source.titles(d),
+      episodeCount:torrent_source.episodeCount(d),
+      year:d.seasonYear?d.seasonYear:((d.startDate&&d.startDate.year)?d.startDate.year:0),
+      format:d.format?d.format:'TV',
+      coverImage:d.coverImage?d.coverImage:null,
+      bannerImage:d.bannerImage?d.bannerImage:null
+    };
+  },
+  tooltip:function(d){
+    var cnt=torrent_source.episodeCount(d);
+    return {
+      title:torrent_source.displayTitle(d),
+      title_jp:d.title?(d.title.romaji||d.title.english||d.title.native):'-',
+      synopsis:d.description?stripHtml(d.description):'',
+      duration:d.duration?(d.duration+' min'):'',
+      type:d.format?d.format:'TV',
+      status:d.status?(d.status+'').replace(/_/g,' '):'',
+      genre:(d.genres&&d.genres.length)?d.genres.join(', '):'',
+      ep:cnt,
+      rating:d.isAdult?_API.rplustxt:'',
+      anilistId:d.id,
+      idMal:d.idMal?d.idMal:0,
+      poster:d.coverImage?$img($aimg(d.coverImage)):null,
+      banner:d.bannerImage?d.bannerImage:null
+    };
+  },
+  media:function(id, cb){
+    var key='anilistmedia_'+id;
+    var cached=(_MAL.aldata&&_MAL.aldata[key])?_MAL.aldata[key]:null;
+    if (cached && ('episodes' in cached) && cached.format){
+      cb(cached);
+      return;
+    }
+    _MAL.allist_search('#'+id,function(v){
+      if (v && v.match){
+        _MAL.aldata[key]=JSON.parse(JSON.stringify(v.match));
+        cb(v.match);
+      }
+      else{
+        cb(cached||null);
+      }
+    });
+  },
+  alQuery:`query ($idMal: Int) {
+    Media(idMal: $idMal, type: ANIME) {
+      id idMal
+      title { romaji english native }
+      synonyms
+      coverImage { large medium color }
+      bannerImage
+      status duration format seasonYear season episodes isAdult description
+      nextAiringEpisode { episode }
+      genres
+      startDate { year }
+    }
+  }`,
+  mediaFromMal:function(malId, cb){
+    _MAL.alreq(torrent_source.alQuery,{idMal:malId},function(v){
+      if (v && v.data && v.data.Media){
+        var md=v.data.Media;
+        try{
+          _MAL.aldata['anilistmedia_'+md.id]=JSON.parse(JSON.stringify(md));
+        }catch(e){}
+        cb(md);
+        return;
+      }
+      cb(null);
+    },true);
+  },
+  getTooltip:function(id, cb, url, isview){
+    var parsed=torrent_source.parseUrl(url);
+    if (!parsed.id){
+      cb(null);
+      return;
+    }
+    torrent_source.media(parsed.id,function(d){
+      if (!d){
+        cb(null);
+        return;
+      }
+      var t=torrent_source.tooltip(d);
+      t.ttid=d.id;
+      t.url=url;
+      cb(t);
+    });
+  }
+};
+
 /***************************** API HANDLERS *****************************/
 const _API={
   electronInitFullscreen:function(){
@@ -4783,6 +4903,9 @@ const _API={
   },
 
   animeId:function(url){
+    if (url && torrent_source.isTorrentUrl(url)){
+      return 'torrent_'+torrent_source.parseUrl(url).id;
+    }
     if (__SD3){
       var ux=url.split('/');
       if (ux.length>1){
@@ -6047,6 +6170,9 @@ const _API={
 
   getTooltip:function(id, cb, url, isview){
     console.log("GET TOOLTIP = "+id);
+    if (url && torrent_source.isTorrentUrl(url)){
+      return torrent_source.getTooltip(id, cb, url, isview);
+    }
     if (__SD6){
       return kaas.getTooltip(id, cb, url, 0);
     }
@@ -10741,6 +10867,9 @@ const pb={
           listOrder.group.P.firstElementChild.firstElementChild.classList.remove('radio');
         }catch(e){}
       }
+      else if (key.indexOf('torrent_')==0){
+        home.settings.torrent_action(key);
+      }
       else if (key=='performance'){
         // pb.cfg_data.performance=!pb.cfg_data.performance;
         // pb.cfg_update_el(key);
@@ -14049,12 +14178,72 @@ const home={
   },
   mylist_el:{},
   mylist_initialized:false,
+  downloads_init:function(el){
+    home.recent_init(el,function(rc){
+      if (rc._onload) return;
+      rc._onload=1;
+      if (!window.AnesaUI || typeof AnesaUI.getDownloads!=='function'){
+        rc._onload=0;
+        return;
+      }
+      AnesaUI.getDownloads().then(function(data){
+        var entries=(data.library||[]).filter(function(e){
+          return e && e.mediaId>0;
+        });
+        entries.sort(function(a,b){
+          if (a.mediaId!=b.mediaId) return b.mediaId-a.mediaId;
+          return (a.episode||0)-(b.episode||0);
+        });
+        var index={};
+        try{
+          index=JSON.parse(_JSAPI.storeGet("torrent_media_index","{}"))||{};
+        }catch(e){}
+        if (rc._page<=1) rc.P.innerHTML='';
+        var start=(rc._page-1)*10;
+        var slice=entries.slice(start,start+10);
+        for (var i=0;i<slice.length;i++){
+          var entry=slice[i];
+          var meta=index[entry.mediaId+'']||{};
+          var title=meta.title||entry.name||('Anime '+entry.mediaId);
+          var argv={
+            url:torrent_source.prefix+entry.mediaId,
+            img:meta.cover||'',
+            ttip:entry.mediaId,
+            sp:0,
+            tp:0,
+            ep:entry.episode,
+            title:title
+          };
+          var hl=$n('div','',{action:'$'+JSON.stringify(argv),arg:'ep'},rc.P,'');
+          hl._img=$n('img','',{loading:'lazy',src:$img(meta.cover)},hl,'');
+          hl._title=$n('b','',{jp:title},hl,tspecial(title));
+          var infotxt='<span class="info_ep"><c>download</c>EP-'+special(entry.episode)+'</span>';
+          infotxt+='<span class="info_duration">'+Math.round((entry.progress||0)*100)+'%</span>';
+          hl._ep=$n('span','info',null,hl,infotxt);
+        }
+        rc._onload=0;
+        if (!rc._sel && rc.P.firstElementChild){
+          pb.menu_select(rc,rc.P.firstElementChild);
+        }
+      }).catch(function(){
+        rc._onload=0;
+      });
+    });
+  },
   init_mylist:function(force){
     if (home.mylist_initialized&&!force){
       return;
     }
     home.mylist_initialized=true;
     var mylist=[];
+    mylist.push([
+      "downloads",
+      function(el){
+        home.downloads_init(el);
+      },
+      "Downloads",
+      true
+    ]);
     if (_MAL.islogin()){
       mylist.push(
         [
@@ -14452,42 +14641,7 @@ const home={
     profile:null,
     items:[],
     itemAction:function(elm,c){
-      function changeSourceFn(){
-        _JSAPI.storeSet(_API.user_prefix+"sd",elm._arg+"");
-        _JSAPI.setSd(elm._arg);
-        setTimeout(function(){
-          _API.reload();
-        },10);
-      }
-
-      if (c=='source_domain'){
-        if (elm._arg==8){
-          miruro.beforeChangeSource(changeSourceFn);
-        }
-        else{
-          SD_SETTINGS(elm._arg,function(newdomain){
-            if (newdomain){
-              if (elm._checked){
-                setTimeout(function(){
-                  _API.reload();
-                },10);
-              }
-              else{
-                elm._domain.innerHTML='@'+newdomain;
-              }
-            }
-          });
-        }
-      }
-      else if (c=='source'){
-        if (elm._arg==8){
-          miruro.beforeChangeSource(changeSourceFn);
-        }
-        else{
-          changeSourceFn();
-        }
-      }
-      else if (c=='profile'){
+      if (c=='profile'){
         home.profiles.open(_API.user_prefix,0);
       }
       else if (c=='playlist'){
@@ -14506,11 +14660,6 @@ const home={
       var elm=this;
       console.warn(elm);
 
-      if (c=='source_domain'){
-        clk();
-        home.sidebar.itemAction(this.parentElement,c);
-        return false;
-      }
       var pc=home.sidebar.items.indexOf(elm);
       var isactive=false;
       if (pc>-1){
@@ -15279,53 +15428,18 @@ const home={
     profile.onclick=home.sidebar.itemclick;
     home.sidebar.items=[profile];
 
-    /* Init Sources */
-    var sources=$n('div','sidebar_source sidebar_group',{title:'Sources'},home.sidebar.contents,'');
-    for (var i=0;i<__SOURCE_NAME.length;i++){
-      var active=(__SD==i+1);
-      var seldomain=_JSAPI.storeGet(SD_CFGNAME(i+1),"");
-      if (!seldomain){
-        seldomain=__SOURCE_DOMAINS[i][0];
+    /* Provider sources are removed; the torrent UI is the only source. */
+    home.sidebar.contents.onclick=
+    $('sidebar').onclick=function(ev){
+      if (ev.target==this){
+        clk();
+        home.sidebar.update_items(0);
+        $('sidebar').classList.remove('active');
+        home.sidebar.opentype=0;
+        home.sidebar.onsidebar=false;
       }
-      if ((i==4)||(i==1)||(i==3)) {
-        /* Parental will not work on source 5 */
-        continue;
-      }
-      if (i==7){
-        /* miruro */
-        seldomain=miruro.providers_name[miruro.getProvider()];
-      }
-      // if (!ratingSystem.allSource){
-      //   if (i==4){
-      //     /* Parental will not work on source 5 */
-      //     continue;
-      //   }
-      // }
-      var hl=$n('div',active?'sidebar_item checked':'sidebar_item',null,sources,'');
-      hl.onclick=home.sidebar.itemclick;
-      hl._action='source';
-      hl._arg=i+1;
-      hl._checked=active;
-      hl._icon=$n('c','',null,hl,'cloud');
-      hl._items=$n('c',active?'items active':'items',null,hl,'settings');
-      hl._items._action='source_domain';
-      hl._items.onclick=home.sidebar.itemclick;
-      hl._txt=$n('span','',null,hl,special(__SOURCE_NAME[i]));
-      hl._domain=$n('i','',null,hl._txt,'@'+seldomain);
-      home.sidebar.items.push(hl);
-
-      home.sidebar.contents.onclick=
-      $('sidebar').onclick=function(ev){
-        if (ev.target==this){
-          clk();
-          home.sidebar.update_items(0);
-          $('sidebar').classList.remove('active');
-          home.sidebar.opentype=0;
-          home.sidebar.onsidebar=false;
-        }
-        return false;
-      };
-    }
+      return false;
+    };
 
     /* Playlist */
     // var tools=$n('div','sidebar_group',{title:'Tools'},home.sidebar.contents,'');
@@ -15539,6 +15653,7 @@ const home={
     more:$('settings_more'),
     integration:$('settings_integration'),
     networks:$('settings_networks'),
+    torrents:$('settings_torrents'),
     video:$('settings_video'),
     slang:$('settings_lang'),
     styling:$('settings_style'),
@@ -15548,6 +15663,232 @@ const home={
     isplayback:0,
     menus:[],
     initmore_done:false,
+    torrent_settings:null,
+    torrent_state:{},
+    torrent_call:function(method, params){
+      if (!window.AnesaUI || typeof AnesaUI.call!=='function'){
+        return Promise.reject(new Error("Torrent bridge unavailable"));
+      }
+      return AnesaUI.call(method, params||{});
+    },
+    torrent_load:function(){
+      if (!window.AnesaUI || typeof AnesaUI.call!=='function'){
+        return;
+      }
+      home.settings.torrent_state={};
+      home.settings.torrent_call("get_settings",{}).then(function(s){
+        home.settings.torrent_settings=s;
+        home.settings.torrent_update();
+      }).catch(function(){});
+    },
+    torrent_check:function(el,on){
+      if (!el) return;
+      var c=el.firstElementChild;
+      if (!c) return;
+      c.className='check';
+      c.innerHTML=on?'check':'clear';
+    },
+    torrent_value:function(el,txt){
+      if (!el) return;
+      var v=el.querySelector('.value');
+      if (v) v.innerHTML=special(txt+'');
+    },
+    size_text:function(bytes){
+      var n=Number(bytes);
+      if (!(n>0)) return '0 B';
+      var units=['B','KB','MB','GB','TB'];
+      var idx=0;
+      while (n>=1024 && idx<units.length-1){
+        n/=1024;
+        idx++;
+      }
+      return (idx===0?Math.round(n):n.toFixed(n>=100?0:(n>=10?1:2)))+' '+units[idx];
+    },
+    torrent_update:function(){
+      var s=home.settings.torrent_settings;
+      var tools=home.settings.tools;
+      if (!s||!tools) return;
+      var cs=s.torrentSettings||{};
+      home.settings.torrent_value(tools._s_tdldir, s.torrentPath||'(default)');
+      home.settings.torrent_check(tools._s_tstream, !!cs.torrentStreamedDownload);
+      home.settings.torrent_check(tools._s_tpersist, !!cs.torrentPersist);
+      home.settings.torrent_check(tools._s_tdht, !!cs.torrentDht);
+      home.settings.torrent_check(tools._s_tpex, !!cs.torrentPex);
+      home.settings.torrent_value(tools._s_tspeed,
+        (cs.torrentSpeed<=0)?'Unlimited':cs.torrentSpeed+' MB/s');
+      home.settings.torrent_value(tools._s_tbudget, cs.connectionBudget);
+      home.settings.torrent_value(tools._s_tmaxconns, cs.maxConns);
+      home.settings.torrent_value(tools._s_tport, cs.torrentPort);
+      home.settings.torrent_value(tools._s_tdoh, s.doh||'System DNS');
+    },
+    torrent_save:function(partial){
+      var s=home.settings.torrent_settings;
+      if (!s) return;
+      var merged=(window.AnesaUI&&typeof AnesaUI.clientDefaults==='function')
+        ? AnesaUI.clientDefaults()
+        : JSON.parse(JSON.stringify(s.torrentSettings||{}));
+      var current=s.torrentSettings||{};
+      for (var key in current){
+        if (Object.prototype.hasOwnProperty.call(current,key)){
+          merged[key]=current[key];
+        }
+      }
+      for (var changed in (partial||{})){
+        if (Object.prototype.hasOwnProperty.call(partial,changed)){
+          merged[changed]=partial[changed];
+        }
+      }
+      home.settings.torrent_call("update_settings",{settings:merged}).then(function(updated){
+        home.settings.torrent_settings=updated;
+        home.settings.torrent_update();
+      }).catch(function(){
+        _API.showToast("Failed to save torrent settings");
+      });
+    },
+    torrent_action:function(key){
+      var s=home.settings.torrent_settings;
+      var cs=(s&&s.torrentSettings)?s.torrentSettings:{};
+      function ready(){
+        if (!s){
+          _API.showToast("Torrent settings are not ready");
+          return false;
+        }
+        return true;
+      }
+      if (key=='torrent_dldir'){
+        if (!ready()) return;
+        _API.textPrompt("Download Folder","Enter an existing absolute folder path:",
+          false,512,(s.torrentPath||''),function(val){
+            if (val===null) return;
+            val=(val+'').trim();
+            if (!val) return;
+            home.settings.torrent_call("set_download_dir",{path:val})
+              .then(function(updated){
+                home.settings.torrent_settings=updated;
+                home.settings.torrent_update();
+                _API.showToast("Download folder updated");
+              }).catch(function(){
+                _API.showToast("Invalid download folder");
+              });
+          });
+      }
+      else if (key=='torrent_space'){
+        home.settings.torrent_call("torrent_check_available_space",{})
+          .then(function(bytes){
+            _API.showToast("Available space: "+home.settings.size_text(bytes));
+          }).catch(function(){
+            _API.showToast("Failed to check available space");
+          });
+      }
+      else if (key=='torrent_incoming'){
+        if (!ready()) return;
+        _API.confirm("Incoming Port Check",
+          "This test can take up to 30 seconds. Check incoming connections on port "+
+          toInt(cs.torrentPort)+"?",function(ok){
+            if (!ok) return;
+            _API.showToast("Testing incoming port...");
+            home.settings.torrent_call("torrent_check_incoming_connections",
+              {port:toInt(cs.torrentPort)}).then(function(reachable){
+                _API.showToast("Incoming connections: "+(reachable?"Reachable":"Blocked / Closed"));
+              }).catch(function(){
+                _API.showToast("Incoming port check failed");
+              });
+          });
+      }
+      else if (key=='torrent_streamed'){
+        home.settings.torrent_save({torrentStreamedDownload:!cs.torrentStreamedDownload});
+      }
+      else if (key=='torrent_persist'){
+        home.settings.torrent_save({torrentPersist:!cs.torrentPersist});
+      }
+      else if (key=='torrent_dht'){
+        home.settings.torrent_save({torrentDht:!cs.torrentDht});
+      }
+      else if (key=='torrent_pex'){
+        home.settings.torrent_save({torrentPex:!cs.torrentPex});
+      }
+      else if (key=='torrent_speed'){
+        var presets=[0,5,10,20,40,80];
+        var labels=presets.map(function(v){ return v===0?'Unlimited':v+' MB/s'; });
+        labels.push('Custom...');
+        listOrder.showList("Download Speed Limit",labels,
+          presets.indexOf(Number(cs.torrentSpeed)||0),function(sel){
+            if (sel===null) return;
+            if (sel<presets.length){
+              home.settings.torrent_save({torrentSpeed:presets[sel]});
+              return;
+            }
+            _API.textPrompt("Speed Limit","Enter limit in MB/s (0 = unlimited):",
+              false,10,String(cs.torrentSpeed),function(val){
+                if (val===null) return;
+                var n=parseFloat(val);
+                if (!isFinite(n)||n<0||n>10000){
+                  _API.showToast("Invalid speed limit");
+                  return;
+                }
+                home.settings.torrent_save({torrentSpeed:n});
+              });
+          });
+      }
+      else if (key=='torrent_budget'){
+        _API.textPrompt("Connection Budget","Enter global limit (10-5000):",
+          false,5,String(cs.connectionBudget),function(val){
+            if (val===null) return;
+            var n=parseInt(val,10);
+            if (isNaN(n)||n<10||n>5000){
+              _API.showToast("Must be between 10 and 5000");
+              return;
+            }
+            home.settings.torrent_save({connectionBudget:n});
+          });
+      }
+      else if (key=='torrent_maxconns'){
+        _API.textPrompt("Max Connections","Enter per-torrent limit (1-1000):",
+          false,4,String(cs.maxConns),function(val){
+            if (val===null) return;
+            var n=parseInt(val,10);
+            if (isNaN(n)||n<1||n>1000){
+              _API.showToast("Must be between 1 and 1000");
+              return;
+            }
+            home.settings.torrent_save({maxConns:n});
+          });
+      }
+      else if (key=='torrent_port'){
+        _API.textPrompt("Torrent Port","Enter port (0-65535):",
+          false,5,String(cs.torrentPort),function(val){
+            if (val===null) return;
+            var n=parseInt(val,10);
+            if (isNaN(n)||n<0||n>65535){
+              _API.showToast("Port must be between 0 and 65535");
+              return;
+            }
+            home.settings.torrent_save({torrentPort:n});
+          });
+      }
+      else if (key=='torrent_doh'){
+        if (!ready()) return;
+        _API.textPrompt("DoH Resolver","Enter https:// DoH URL (blank for system DNS):",
+          false,256,(s.doh||''),function(val){
+            if (val===null) return;
+            var trimmed=(val+'').trim();
+            if (trimmed && trimmed.indexOf('https://')!==0){
+              _API.showToast("DoH URL must start with https://");
+              return;
+            }
+            home.settings.torrent_call("set_doh",{dns:trimmed}).then(function(updated){
+              home.settings.torrent_settings=updated;
+              home.settings.torrent_update();
+              _API.showToast("DoH updated");
+            }).catch(function(){
+              _API.showToast("DoH update failed");
+            });
+          });
+      }
+      else if (key=='torrent_nzb'){
+        _API.showToast("NZB / Usenet is not implemented");
+      }
+    },
     initmore:function(){
       if (!home.settings.initmore_done){
         pb.menu_clear(home.settings.slang);
@@ -15556,6 +15897,7 @@ const home={
         pb.menu_clear(home.settings.performance);
         pb.menu_clear(home.settings.more);
         pb.menu_clear(home.settings.networks);
+        pb.menu_clear(home.settings.torrents);
         pb.menu_clear(home.settings.integration);
         pb.menu_clear(home.settings.about);
 
@@ -15928,7 +16270,111 @@ const home={
           '<c class="check">clear</c><c>bolt</c> HLS Stream Proxy'
         );
 
-        
+        /* Torrents */
+        home.settings.tools._s_tdldir=$n(
+          'div','',{
+            action:'*torrent_dldir',
+            s_desc:'Folder where torrent files are stored'
+          },
+          home.settings.torrents.P,
+          '<c>folder</c> Download Folder<span class="value">-</span>'
+        );
+        home.settings.tools._s_tspace=$n(
+          'div','',{
+            action:'*torrent_space',
+            s_desc:'Inspect free disk space on the download directory'
+          },
+          home.settings.torrents.P,
+          '<c>storage</c> Available Space<span class="value">Check</span>'
+        );
+        home.settings.tools._s_tincoming=$n(
+          'div','',{
+            action:'*torrent_incoming',
+            s_desc:'Probe whether the torrent port is reachable (~30s)'
+          },
+          home.settings.torrents.P,
+          '<c>lan</c> Incoming Port<span class="value">Test</span>'
+        );
+        home.settings.tools._s_tstream=$n(
+          'div','',{
+            action:'*torrent_streamed',
+            s_desc:'Prioritize sequential pieces for playback'
+          },
+          home.settings.torrents.P,
+          '<c class="check">check</c><c>cloud_download</c> Streamed Download'
+        );
+        home.settings.tools._s_tpersist=$n(
+          'div','',{
+            action:'*torrent_persist',
+            s_desc:'Keep downloaded torrent data across sessions'
+          },
+          home.settings.torrents.P,
+          '<c class="check">clear</c><c>save</c> Persist Torrents'
+        );
+        home.settings.tools._s_tspeed=$n(
+          'div','',{
+            action:'*torrent_speed',
+            s_desc:'0 or negative means unlimited'
+          },
+          home.settings.torrents.P,
+          '<c>speed</c> Speed Limit<span class="value">-</span>'
+        );
+        home.settings.tools._s_tbudget=$n(
+          'div','',{
+            action:'*torrent_budget',
+            s_desc:'Global peer connection limit (10-5000)'
+          },
+          home.settings.torrents.P,
+          '<c>hub</c> Connection Budget<span class="value">-</span>'
+        );
+        home.settings.tools._s_tmaxconns=$n(
+          'div','',{
+            action:'*torrent_maxconns',
+            s_desc:'Per-torrent peer connection cap (1-1000)'
+          },
+          home.settings.torrents.P,
+          '<c>device_hub</c> Max Connections<span class="value">-</span>'
+        );
+        home.settings.tools._s_tport=$n(
+          'div','',{
+            action:'*torrent_port',
+            s_desc:'TCP/UDP listen port (0 = random)'
+          },
+          home.settings.torrents.P,
+          '<c>settings_ethernet</c> Torrent Port<span class="value">-</span>'
+        );
+        home.settings.tools._s_tdht=$n(
+          'div','',{
+            action:'*torrent_dht',
+            s_desc:'Compatibility flag; DHT stays disabled in the backend'
+          },
+          home.settings.torrents.P,
+          '<c class="check">clear</c><c>public</c> Disable DHT'
+        );
+        home.settings.tools._s_tpex=$n(
+          'div','',{
+            action:'*torrent_pex',
+            s_desc:'Compatibility flag; PEX has no public disable option'
+          },
+          home.settings.torrents.P,
+          '<c class="check">clear</c><c>swap_horiz</c> Disable PeX'
+        );
+        home.settings.tools._s_tdoh=$n(
+          'div','',{
+            action:'*torrent_doh',
+            s_desc:'DNS-over-HTTPS endpoint used by the core'
+          },
+          home.settings.torrents.P,
+          '<c>dns</c> DoH Resolver<span class="value">-</span>'
+        );
+        home.settings.tools._s_tnzb=$n(
+          'div','',{
+            action:'*torrent_nzb',
+            s_desc:'Not implemented in anesa-core'
+          },
+          home.settings.torrents.P,
+          '<c>download</c> NZB / Usenet<span class="value">Unsupported</span>'
+        );
 
         /* Integrations */
         home.settings.tools._s_malaccount=$n(
@@ -16075,6 +16521,7 @@ const home={
         home.settings.performance,
         home.settings.more,
         home.settings.networks,
+        home.settings.torrents,
         home.settings.integration,home.settings.about
       ];
       for (var i=0;i<home.settings.menus.length;i++){
@@ -16082,6 +16529,7 @@ const home={
       }
       home.onsettings=true;
       home.settings.initmore();
+      home.settings.torrent_load();
       home.settings.update(0,0);
       pb.pb.classList.add('onsettings');
       home.settings.settings.classList.add('active');
@@ -19901,53 +20349,55 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
 
       if (id in _MAL.data){
         var d=_MAL.data[id];
-        _MAL.srcanime(d,function(r){
-          if (r && r.length>0){
-            if (_MAL.onpopup){
-              console.log("MAL ACTION START...");
-              // pb.open(r[0].url, r[0].tip);
-              _MAL.preview(
-                r[0].url, r[0].poster, r[0].title, r[0].tip, 
-                d.list_status.num_episodes_watched, 0, 0, 
-                '', d.node.id
-              );
-            }
+        torrent_source.mediaFromMal(d.node.id,function(md){
+          if (md && _MAL.onpopup){
+            _MAL.preview(
+              torrent_source.prefix+md.id,
+              md.coverImage?$img($aimg(md.coverImage)):'/__view/noimg.jpg',
+              torrent_source.displayTitle(md),
+              md.id,
+              (d.list_status?toInt(d.list_status.num_episodes_watched):0),
+              0, 0, '', md.id
+            );
             return;
           }
-          var kw=d.node.title;
-          _MAL.pop_opendetail(kw, true);
-          // _MAL.popup_close();
-          _API.showToast("Matching anime not found...");
+          if (!md){
+            _MAL.pop_opendetail(d.node.title, true);
+            _API.showToast("Matching anime not found...");
+          }
         });
       }
       else if (id in _MAL.aldata){
         var d=_MAL.aldata[id];
         var isMedia=(id.indexOf("anilistmedia_")==0);
-        _MAL.srcanime(d,function(r){
-          if (r && r.length>0){
-            if (_MAL.onpopup){
-              console.log("ANILIST ACTION START...");
-              _MAL.preview(
-                r[0].url, r[0].poster, r[0].title, r[0].tip, 
-                isMedia?d.ep:d.progress, 0, 0, 
-                isMedia?'ep':'', (isMedia?"":"L"+d.id)
-              );
-            }
-            return;
+        var md=isMedia?d:(d.media?d.media:null);
+        if (md && md.id){
+          var progress=0;
+          if (md.mediaListEntry && md.mediaListEntry.progress){
+            progress=toInt(md.mediaListEntry.progress);
           }
-          var dmedia=null;
-          if (isMedia){
-            dmedia=d;
+          else if (!isMedia && d.progress){
+            progress=toInt(d.progress);
           }
-          else{
-            dmedia=d.media;
+          else if (isMedia && d.ep){
+            progress=toInt(d.ep);
           }
-          var kw=dmedia.title.romaji?dmedia.title.romaji:dmedia.title.english;
+          _MAL.preview(
+            torrent_source.prefix+md.id,
+            md.coverImage?$img($aimg(md.coverImage)):'/__view/noimg.jpg',
+            torrent_source.displayTitle(md),
+            md.id,
+            progress, 0, 0, '', md.id
+          );
+          return;
+        }
+        var kw=md&&md.title?(md.title.romaji||md.title.english):'';
+        if (kw){
           _MAL.pop_opendetail(kw, true);
-          if (dmedia.status && dmedia.status!='NOT_YET_RELEASED'){
-            _API.showToast("Matching anime not found...");
-          }
-        },isMedia?2:1);
+        }
+        else{
+          _MAL.popup_close();
+        }
       }
     }catch(e){
       console.log("Error MAL Action : "+e);
@@ -20612,6 +21062,19 @@ query ($weekStart: Int, $weekEnd: Int, $page: Int, $perPage: Int) {
       openurl+=(__SDKAI||__SD3||__SD5||__SD6||__SD7||__SD8)?('#'+epsel):('/ep-'+epsel);
 
       console.log("MAL Open Anime = "+openurl);
+      if (torrent_source.isTorrentUrl(openurl)){
+        var tparsed=torrent_source.parseUrl(openurl);
+        _MAL.popup_close();
+        torrent_source.media(tparsed.id,function(md){
+          if (md && window.AnesaUI && typeof AnesaUI.playEpisode==='function'){
+            AnesaUI.playEpisode(torrent_source.matchMedia(md), toInt(epsel));
+          }
+          else{
+            _API.showToast("Unable to start torrent playback...");
+          }
+        });
+        return;
+      }
       _MAL.popup_close();
       
       var currtime=null;
