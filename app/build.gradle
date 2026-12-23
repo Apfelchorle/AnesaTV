@@ -85,12 +85,6 @@ android {
         }
     }
     signingConfigs {
-        debug {
-            storeFile file('../keystore/debug.keystore')
-            storePassword "android"
-            keyAlias "androiddebugkey"
-            keyPassword "android"
-        }
         release {
             def storePath = System.getenv("RELEASE_STORE_FILE")
             if (storePath != null) {
