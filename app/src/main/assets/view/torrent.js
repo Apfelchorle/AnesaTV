@@ -2133,7 +2133,18 @@
           return startRelease(media, episode, picked, results);
         });
       }
-      return startRelease(media, episode, chosen || results[0], results);
+      var start = chosen ? results.indexOf(chosen) : 0;
+      if (start < 0) start = 0;
+      function attempt(index) {
+        if (index >= results.length || index >= start + 3) {
+          return Promise.resolve(null);
+        }
+        return startRelease(media, episode, results[index], results).catch(function (err) {
+          toast("Release failed: " + normalizeError(err));
+          return attempt(index + 1);
+        });
+      }
+      return attempt(start);
     }).catch(function (err) {
       toast("Torrent playback failed: " + normalizeError(err));
       return null;
