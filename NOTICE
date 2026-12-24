@@ -1,7 +1,7 @@
 AnimeTV / AnesaTV Third-Party and Mixed Licensing Notice
 ========================================================
 
-This repository contains components under two licenses:
+This repository contains components under multiple licenses:
 
 1. Original AnimeTV code
    Copyright 2023-2024 Ahmad Amarullah (amarullz.com) and AnimeTV contributors.
@@ -11,8 +11,22 @@ This repository contains components under two licenses:
    Derived from Anesa (https://github.com/Apfelchorle/anesa).
    Licensed under the Business Source License 1.1 (BUSL-1.1) — see anesa-core/LICENSE.
 
+3. NextLib and FFmpeg in the Android APK
+   The Android application bundles io.github.anilbeesetti:nextlib-media3ext
+   1.11.1-0.19.0 (https://github.com/anilbeesetti/nextlib), licensed under the
+   GNU General Public License v3.0. It includes FFmpeg software decoders and
+   related native libraries (dav1d, libass, fontconfig, freetype, fribidi,
+   harfbuzz, libunibreak and expat). Third-party license texts ship inside the
+   APK under assets/native-dependencies/, and the GPL-3.0 text is included at
+   licenses/GPL-3.0.txt and inside the APK at assets/licenses/GPL-3.0.txt.
+   Corresponding source is available in this repository (Android app and build
+   configuration) and from the NextLib upstream repository.
+
 Combined Distribution
 ---------------------
-The combined distribution that bundles anesa-core (via libanesa_core.so on Android
-or anesa-sidecar on desktop) with AnimeTV is distributed under the terms of
-BUSL-1.1, with the original Apache-2.0 copyright notices and LICENSE preserved.
+- Android APK (bundles anesa-core via libanesa_core.so and NextLib/FFmpeg):
+  distributed under GPL-3.0, with the original Apache-2.0 and BUSL-1.1
+  copyright notices and license files preserved.
+- Desktop builds (bundle anesa-core via anesa-sidecar, without NextLib):
+  distributed under BUSL-1.1, with the original Apache-2.0 copyright notices
+  and LICENSE preserved.

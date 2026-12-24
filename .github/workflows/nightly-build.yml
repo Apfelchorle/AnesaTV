@@ -60,10 +60,10 @@ jobs:
               with:
                 packages: 'platform-tools'
 
-            - name: Install Android NDK
+            - name: Install Android SDK components
               run: |
                 yes | sdkmanager --licenses >/dev/null || true
-                sdkmanager "ndk;27.2.12479018"
+                sdkmanager "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.2.12479018"
 
             - name: Setup Rust toolchain for Android
               uses: dtolnay/rust-toolchain@stable
@@ -269,10 +269,10 @@ jobs:
               with:
                 packages: 'platform-tools'
 
-            - name: Install Android NDK
+            - name: Install Android SDK components
               run: |
                 yes | sdkmanager --licenses >/dev/null || true
-                sdkmanager "ndk;27.2.12479018"
+                sdkmanager "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.2.12479018"
 
             - name: Setup Rust toolchain for Android
               uses: dtolnay/rust-toolchain@stable

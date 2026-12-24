@@ -1,9 +1,11 @@
 # Anesa Backend in AnimeTV — Architecture & Hardening
 
-Status: Restored TV-style UI with the integrated torrent backend; Rust/JS
-verified locally, Android/Electron runtime builds pending
-License: Combined distribution is BUSL-1.1 (`anesa-core`) with Apache-2.0 AnimeTV
-notices preserved
+Status: Restored TV-style UI with the integrated torrent backend and Android
+NextLib FFmpeg software decoding; Rust/JS verified locally, Android/Electron
+runtime builds pending
+License: Android APK includes GPL-3.0 NextLib/FFmpeg and is distributed under
+GPL-3.0; desktop builds are BUSL-1.1 (`anesa-core`); Apache-2.0 AnimeTV notices
+are preserved (see NOTICE)
 
 ## 1. Scope
 
@@ -253,15 +255,21 @@ Files: `app/src/main/java/com/amarullz/androidtv/animetvjmto/`
   permissions limited to `INTERNET`, `FOREGROUND_SERVICE`,
   `FOREGROUND_SERVICE_DATA_SYNC` and `POST_NOTIFICATIONS`; `network_security_config`
   permits cleartext only for `127.0.0.1` and `localhost` (base cleartext false) on
-  API 24+; manifest `usesCleartextTraffic="true"` remains for API 22–23 fallback
+  API 24+; manifest `usesCleartextTraffic="true"` remains for API 23 fallback
   where the network security config is not applied. App traffic is HTTPS to the
   locked origin or loopback stream validated above.
 
-Gradle (`app/build.gradle`): compileSdk 34, targetSdk 34, minSdk 22, NDK
-27.2.12479018, Java 8 source/target, `cargo ndk` tasks build `libanesa_core.so`
-(debug `arm64-v8a,armeabi-v7a,x86_64`; release `arm64-v8a` overridable with
-`-PanesaAbis=...`) with 16 KB page-size linker flag; release signing only when
-`RELEASE_STORE_FILE` is provided; media3 ExoPlayer/datasource/common 1.4.1 only.
+Gradle (`app/build.gradle`): compileSdk 36, targetSdk 34, minSdk 23, AGP 8.13.2
+and Gradle 8.13, NDK 27.2.12479018, Java 8 source/target, `cargo ndk` tasks build
+`libanesa_core.so` (debug `arm64-v8a,armeabi-v7a,x86_64`; release `arm64-v8a`
+overridable with `-PanesaAbis=...`) with 16 KB page-size linker flag; release
+signing only when `RELEASE_STORE_FILE` is provided; media3
+ExoPlayer/datasource/common 1.11.1 plus `nextlib-media3ext:1.11.1-0.19.0`
+(GPL-3.0). `NextRenderersFactory` with `DecoderManager` exposes MediaCodec and
+NextLib FFmpeg renderers (AUTO: hardware, software MediaCodec, then FFmpeg);
+`AnimeView` retries runtime decoder failures once with FFmpeg mode, selects the
+requested audio language via `DefaultTrackSelector` overrides, reports fatal
+errors to the UI, and keeps the original `pb` player interface.
 
 ## 4. Electron integration
 

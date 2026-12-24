@@ -36,14 +36,26 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.Toast;
 
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager;
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode;
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 
 import org.json.JSONObject;
 
@@ -54,6 +66,8 @@ import java.io.InputStream;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -127,12 +141,19 @@ public class AnimeView extends WebViewClient {
   private final ImageView splash;
   private final FrameLayout videoLayout;
   private final SurfaceView videoView;
+  private final DecoderManager decoderManager;
+  private final DefaultTrackSelector videoTrackSelector;
   private ExoPlayer videoPlayer;
   public boolean webViewReady = false;
 
   private String currentVideoUrl = "";
   private long savedPositionMs = 0;
   private boolean savedWasPlaying = false;
+  private volatile String preferredAudioLang = "";
+  private boolean videoFfmpegFallback = false;
+  private boolean audioFfmpegFallback = false;
+  private boolean playbackErrorReported = false;
+  private String lastAvailableAudioLangs = "";
   private volatile boolean imeVisible = false;
   private int pendingFolderCallback = 0;
 
@@ -171,8 +192,20 @@ public class AnimeView extends WebViewClient {
         FrameLayout.LayoutParams.MATCH_PARENT));
     videoLayout.addView(videoView);
 
-    videoPlayer = new ExoPlayer.Builder(activity).build();
+    decoderManager = new DecoderManager();
+    videoTrackSelector = new DefaultTrackSelector(activity);
+    NextRenderersFactory renderersFactory = new NextRenderersFactory(activity);
+    renderersFactory.setDecoderManager(decoderManager);
+    videoPlayer = new ExoPlayer.Builder(activity)
+        .setTrackSelector(videoTrackSelector)
+        .setRenderersFactory(renderersFactory)
+        .build();
     videoPlayer.setVideoSurfaceView(videoView);
+    try {
+      decoderManager.attach(videoPlayer);
+    } catch (Throwable t) {
+      Log.w(TAG, "Unable to attach software decoder manager");
+    }
     videoPlayer.addListener(new Player.Listener() {
       @Override
       public void onIsPlayingChanged(boolean isPlaying) {
@@ -188,6 +221,12 @@ public class AnimeView extends WebViewClient {
       }
 
       @Override
+      public void onTracksChanged(Tracks tracks) {
+        updateAvailableAudioLanguages(tracks);
+        applyAudioSelectionOnUi(tracks);
+      }
+
+      @Override
       public void onVideoSizeChanged(VideoSize videoSize) {
         // SurfaceView is match-parent; ExoPlayer preserves the video aspect ratio.
       }
@@ -196,6 +235,13 @@ public class AnimeView extends WebViewClient {
       public void onPlayerError(PlaybackException error) {
         Log.w(TAG, "Playback error: "
             + (error != null ? String.valueOf(error.getErrorCodeName()) : "unknown"));
+        if (error != null && !currentVideoUrl.isEmpty()) {
+          if (handleDecoderFallbackOnUi(error)) {
+            notifyMediaState();
+            return;
+          }
+          reportPlaybackErrorOnUi(error);
+        }
         notifyMediaState();
       }
     });
@@ -753,6 +799,14 @@ public class AnimeView extends WebViewClient {
     savedPositionMs = Math.max(0, startPosMs);
     savedWasPlaying = play;
     if (videoPlayer == null) return;
+    videoFfmpegFallback = false;
+    audioFfmpegFallback = false;
+    playbackErrorReported = false;
+    lastAvailableAudioLangs = "";
+    try {
+      decoderManager.selectVideoDecoder(DecoderMode.AUTO);
+      decoderManager.selectAudioDecoder(DecoderMode.AUTO);
+    } catch (Throwable ignored) {}
     try {
       LoopbackHttpDataSource.Factory httpFactory = new LoopbackHttpDataSource.Factory(
           Conf.USER_AGENT, 15000, 30000);
@@ -779,6 +833,10 @@ public class AnimeView extends WebViewClient {
     currentVideoUrl = "";
     savedPositionMs = 0;
     savedWasPlaying = false;
+    videoFfmpegFallback = false;
+    audioFfmpegFallback = false;
+    playbackErrorReported = false;
+    lastAvailableAudioLangs = "";
     if (videoPlayer != null) {
       try {
         videoPlayer.stop();
@@ -925,6 +983,9 @@ public class AnimeView extends WebViewClient {
       currentVideoUrl = "";
       if (videoPlayer != null) {
         try {
+          decoderManager.detach();
+        } catch (Throwable ignored) {}
+        try {
           videoPlayer.release();
         } catch (Throwable ignored) {}
         videoPlayer = null;
@@ -950,6 +1011,393 @@ public class AnimeView extends WebViewClient {
       if (dur < 0) dur = 0;
       ((MainActivity) activity).mediaSetState(p.isPlaying(), pos, dur);
     } catch (Throwable ignored) {}
+  }
+
+  // --------------------- Decoder fallback and audio tracks ---------------------
+
+  private static boolean isDecoderError(int errorCode) {
+    switch (errorCode) {
+      case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED:
+      case PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED:
+      case PlaybackException.ERROR_CODE_DECODING_FAILED:
+      case PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES:
+      case PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Retries a decoder failure once with NextLib's FFmpeg software renderer(s).
+   * Hardware/MediaCodec remains preferred for normal playback; FFmpeg is the
+   * fallback when the platform decoder cannot initialize or decode the stream.
+   */
+  private boolean handleDecoderFallbackOnUi(PlaybackException error) {
+    if (videoPlayer == null || error == null || !isDecoderError(error.errorCode)) {
+      return false;
+    }
+    int trackType = resolveErrorTrackType(error);
+    long retryPos = savedPositionMs;
+    try {
+      long pos = videoPlayer.getCurrentPosition();
+      if (pos > 0) retryPos = pos;
+    } catch (Throwable ignored) {}
+    boolean shouldPlay = savedWasPlaying;
+    try {
+      shouldPlay = videoPlayer.getPlayWhenReady();
+    } catch (Throwable ignored) {}
+
+    boolean switchVideo =
+        trackType == C.TRACK_TYPE_UNKNOWN || trackType == C.TRACK_TYPE_VIDEO;
+    boolean switchAudio =
+        trackType == C.TRACK_TYPE_UNKNOWN || trackType == C.TRACK_TYPE_AUDIO;
+    boolean switched = false;
+    if (switchVideo && !videoFfmpegFallback) {
+      try {
+        decoderManager.selectVideoDecoder(DecoderMode.FFMPEG);
+        videoFfmpegFallback = true;
+        switched = true;
+      } catch (Throwable t) {
+        Log.w(TAG, "Unable to switch video decoder to FFmpeg");
+      }
+    }
+    if (switchAudio && !audioFfmpegFallback) {
+      try {
+        decoderManager.selectAudioDecoder(DecoderMode.FFMPEG);
+        audioFfmpegFallback = true;
+        switched = true;
+      } catch (Throwable t) {
+        Log.w(TAG, "Unable to switch audio decoder to FFmpeg");
+      }
+    }
+    if (!switched) return false;
+
+    try {
+      videoPlayer.prepare();
+      if (retryPos > 0) videoPlayer.seekTo(retryPos);
+      if (shouldPlay) {
+        videoPlayer.play();
+      } else {
+        videoPlayer.pause();
+      }
+      savedPositionMs = Math.max(0, retryPos);
+      savedWasPlaying = shouldPlay;
+      Log.i(TAG, "Retrying playback with FFmpeg software decoder");
+      return true;
+    } catch (Throwable t) {
+      Log.w(TAG, "Unable to restart playback with FFmpeg");
+      return false;
+    }
+  }
+
+  private int resolveErrorTrackType(PlaybackException error) {
+    if (error instanceof ExoPlaybackException) {
+      ExoPlaybackException exo = (ExoPlaybackException) error;
+      ExoPlayer p = videoPlayer;
+      if (p != null && exo.rendererIndex >= 0) {
+        try {
+          int type = p.getRendererType(exo.rendererIndex);
+          if (type == C.TRACK_TYPE_VIDEO || type == C.TRACK_TYPE_AUDIO) {
+            return type;
+          }
+        } catch (Throwable ignored) {}
+      }
+      if (exo.rendererFormat != null) {
+        String mime = exo.rendererFormat.sampleMimeType;
+        if (mime != null) {
+          if (MimeTypes.isVideo(mime)) return C.TRACK_TYPE_VIDEO;
+          if (MimeTypes.isAudio(mime)) return C.TRACK_TYPE_AUDIO;
+        }
+      }
+    }
+    Throwable cause = error.getCause();
+    int depth = 0;
+    while (cause != null && depth++ < 8) {
+      if (cause instanceof MediaCodecRenderer.DecoderInitializationException) {
+        String mime = ((MediaCodecRenderer.DecoderInitializationException) cause).mimeType;
+        if (mime != null) {
+          if (MimeTypes.isVideo(mime)) return C.TRACK_TYPE_VIDEO;
+          if (MimeTypes.isAudio(mime)) return C.TRACK_TYPE_AUDIO;
+        }
+      }
+      cause = cause.getCause();
+    }
+    return C.TRACK_TYPE_UNKNOWN;
+  }
+
+  private void reportPlaybackErrorOnUi(PlaybackException error) {
+    if (playbackErrorReported || currentVideoUrl.isEmpty() || !webViewReady) return;
+    playbackErrorReported = true;
+    String codeName = error != null ? error.getErrorCodeName() : null;
+    if (codeName == null) codeName = "ERROR_CODE_UNSPECIFIED";
+    String message = friendlyPlaybackErrorMessage(error);
+    try {
+      String js = "try{if(window.AnesaUI&&window.AnesaUI.onNativePlaybackError){"
+          + "window.AnesaUI.onNativePlaybackError(" + JSONObject.quote(codeName) + ","
+          + JSONObject.quote(message) + ");}}catch(e){}";
+      webView.evaluateJavascript(js, null);
+    } catch (Throwable ignored) {}
+  }
+
+  private static String friendlyPlaybackErrorMessage(PlaybackException error) {
+    int code = error != null ? error.errorCode : PlaybackException.ERROR_CODE_UNSPECIFIED;
+    String codeName = error != null ? error.getErrorCodeName() : null;
+    if (codeName == null) codeName = "ERROR_CODE_UNSPECIFIED";
+    if (isDecoderError(code)) {
+      return "This device could not decode this video's codec, even with software decoding.\n"
+          + "Try choosing another release. (" + codeName + ")";
+    }
+    switch (code) {
+      case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED:
+      case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED:
+      case PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED:
+      case PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED:
+        return "This video container is not supported on this device.\n"
+            + "Try choosing another release. (" + codeName + ")";
+      case PlaybackException.ERROR_CODE_IO_UNSPECIFIED:
+      case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
+      case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
+      case PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE:
+      case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS:
+      case PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND:
+      case PlaybackException.ERROR_CODE_IO_NO_PERMISSION:
+      case PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED:
+      case PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE:
+        return "Could not read the video stream.\n"
+            + "Try choosing another release or download it first. (" + codeName + ")";
+      default:
+        return "Playback failed.\nTry choosing another release. (" + codeName + ")";
+    }
+  }
+
+  private void updateAvailableAudioLanguages(Tracks tracks) {
+    String codes = collectAudioLanguageCodes(tracks);
+    if (codes.equals(lastAvailableAudioLangs)) return;
+    lastAvailableAudioLangs = codes;
+    if (!webViewReady) return;
+    try {
+      webView.evaluateJavascript(
+          "try{if(window.__VIDLANGAVAIL)window.__VIDLANGAVAIL("
+              + JSONObject.quote(codes) + ");}catch(e){}",
+          null);
+    } catch (Throwable ignored) {}
+  }
+
+  private static String collectAudioLanguageCodes(Tracks tracks) {
+    if (tracks == null) return "";
+    LinkedHashSet<String> seen = new LinkedHashSet<>();
+    for (Tracks.Group group : tracks.getGroups()) {
+      if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+      for (int i = 0; i < group.length; i++) {
+        try {
+          if (!group.isTrackSupported(i)) continue;
+          Format format = group.getTrackFormat(i);
+          if (format == null) continue;
+          String canonical = normalizeAudioLanguage(format.language);
+          if (canonical.isEmpty()) continue;
+          String code = toUiAudioCode(canonical);
+          if (!code.isEmpty()) seen.add(code);
+        } catch (Throwable ignored) {}
+      }
+    }
+    StringBuilder out = new StringBuilder();
+    for (String code : seen) {
+      if (out.length() > 0) out.append(',');
+      out.append(code);
+    }
+    return out.toString();
+  }
+
+  private void applyAudioSelectionOnUi(Tracks tracks) {
+    ExoPlayer player = videoPlayer;
+    DefaultTrackSelector selector = videoTrackSelector;
+    if (player == null || selector == null) return;
+    Tracks currentTracks = tracks != null ? tracks : player.getCurrentTracks();
+    DefaultTrackSelector.Parameters current = selector.getParameters();
+    TrackSelectionOverride existingAudioOverride = null;
+    for (TrackSelectionOverride override : current.overrides.values()) {
+      if (override.getType() == C.TRACK_TYPE_AUDIO) {
+        existingAudioOverride = override;
+        break;
+      }
+    }
+    boolean hasAudioOverride = existingAudioOverride != null;
+
+    String wanted = normalizeAudioLanguage(preferredAudioLang);
+    if (wanted.isEmpty()) {
+      if (!hasAudioOverride && current.preferredAudioLanguages.isEmpty()) return;
+      DefaultTrackSelector.Parameters.Builder builder = selector.buildUponParameters();
+      builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+      builder.setPreferredAudioLanguages(new String[0]);
+      selector.setParameters(builder.build());
+      return;
+    }
+
+    String[] preferred = preferredAudioLanguageVariants(wanted);
+    Tracks.Group bestGroup = null;
+    int bestIndex = -1;
+    int bestScore = Integer.MIN_VALUE;
+    if (currentTracks != null) {
+      for (Tracks.Group group : currentTracks.getGroups()) {
+        if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+        for (int i = 0; i < group.length; i++) {
+          try {
+            if (!group.isTrackSupported(i)) continue;
+            Format format = group.getTrackFormat(i);
+            if (format == null || !formatMatchesAudioLanguage(format, wanted)) continue;
+            int score = 0;
+            if (wanted.equals(normalizeAudioLanguage(format.language))) score += 4;
+            if ((format.selectionFlags & C.SELECTION_FLAG_DEFAULT) != 0) score += 2;
+            if ((format.roleFlags & C.ROLE_FLAG_MAIN) != 0) score += 1;
+            if (score > bestScore) {
+              bestScore = score;
+              bestGroup = group;
+              bestIndex = i;
+            }
+          } catch (Throwable ignored) {}
+        }
+      }
+    }
+
+    if (bestGroup != null && bestIndex >= 0) {
+      TrackSelectionOverride desired = new TrackSelectionOverride(
+          bestGroup.getMediaTrackGroup(), bestIndex);
+      if (sameLanguages(current.preferredAudioLanguages, preferred)
+          && desired.equals(existingAudioOverride)
+          && bestGroup.isTrackSelected(bestIndex)) {
+        return;
+      }
+      DefaultTrackSelector.Parameters.Builder builder = selector.buildUponParameters();
+      builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+      builder.setPreferredAudioLanguages(preferred);
+      builder.setOverrideForType(desired);
+      selector.setParameters(builder.build());
+      return;
+    }
+
+    // No matching track yet (or none in the file): keep the language preference
+    // so selection applies as soon as tracks are mapped, and drop stale overrides.
+    if (hasAudioOverride || !sameLanguages(current.preferredAudioLanguages, preferred)) {
+      DefaultTrackSelector.Parameters.Builder builder = selector.buildUponParameters();
+      builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+      builder.setPreferredAudioLanguages(preferred);
+      selector.setParameters(builder.build());
+    }
+  }
+
+  private static boolean sameLanguages(List<String> current, String[] desired) {
+    if (current == null || desired == null || current.size() != desired.length) {
+      return false;
+    }
+    for (int i = 0; i < desired.length; i++) {
+      if (!desired[i].equals(current.get(i))) return false;
+    }
+    return true;
+  }
+
+  /** Maps ISO 639-1/2/B/T language tags to a canonical ISO 639-1-style key. */
+  private static String normalizeAudioLanguage(String raw) {
+    if (raw == null) return "";
+    String tag = raw.trim().toLowerCase(Locale.ROOT);
+    if (tag.isEmpty()) return "";
+    int cut = tag.indexOf('-');
+    if (cut < 0) cut = tag.indexOf('_');
+    if (cut > 0) tag = tag.substring(0, cut);
+    if ("und".equals(tag) || "unknown".equals(tag) || "mul".equals(tag)) return "";
+    switch (tag) {
+      case "en": case "eng": return "en";
+      case "ja": case "jpn": return "ja";
+      case "fr": case "fre": case "fra": return "fr";
+      case "de": case "ger": case "deu": return "de";
+      case "hi": case "hin": return "hi";
+      case "id": case "ind": case "in": return "id";
+      case "it": case "ita": return "it";
+      case "pt": case "por": return "pt";
+      case "es": case "spa": return "es";
+      case "ta": case "tam": return "ta";
+      case "te": case "tel": return "te";
+      case "ar": case "ara": return "ar";
+      case "bn": case "ben": return "bn";
+      case "cs": case "ces": case "cze": return "cs";
+      case "da": case "dan": return "da";
+      case "el": case "ell": case "gre": return "el";
+      case "fa": case "fas": case "per": return "fa";
+      case "fi": case "fin": return "fi";
+      case "he": case "heb": return "he";
+      case "hr": case "hrv": return "hr";
+      case "hu": case "hun": return "hu";
+      case "ko": case "kor": return "ko";
+      case "ms": case "msa": case "may": return "ms";
+      case "nl": case "nld": case "dut": return "nl";
+      case "no": case "nor": return "no";
+      case "pl": case "pol": return "pl";
+      case "ro": case "ron": case "rum": return "ro";
+      case "ru": case "rus": return "ru";
+      case "sv": case "swe": return "sv";
+      case "th": case "tha": return "th";
+      case "tr": case "tur": return "tr";
+      case "uk": case "ukr": return "uk";
+      case "vi": case "vie": return "vi";
+      case "zh": case "zho": case "chi": return "zh";
+      case "tl": case "fil": return "tl";
+      default: return tag;
+    }
+  }
+
+  /** Maps canonical keys to the 3-letter codes used by the TV UI audio menu. */
+  private static String toUiAudioCode(String canonical) {
+    switch (canonical) {
+      case "en": return "eng";
+      case "ja": return "jpn";
+      case "fr": return "fre";
+      case "de": return "ger";
+      case "hi": return "hin";
+      case "id": return "ind";
+      case "it": return "ita";
+      case "pt": return "por";
+      case "es": return "spa";
+      case "ta": return "tam";
+      case "te": return "tel";
+      case "ko": return "kor";
+      case "zh": return "chi";
+      case "ru": return "rus";
+      case "ar": return "ara";
+      case "nl": return "dut";
+      case "pl": return "pol";
+      case "tr": return "tur";
+      default: return canonical;
+    }
+  }
+
+  private static String[] preferredAudioLanguageVariants(String canonical) {
+    String uiCode = toUiAudioCode(canonical);
+    if (uiCode.isEmpty() || uiCode.equals(canonical)) {
+      return new String[] {canonical};
+    }
+    return new String[] {uiCode, canonical};
+  }
+
+  private static boolean formatMatchesAudioLanguage(Format format, String wanted) {
+    if (format == null || wanted == null || wanted.isEmpty()) return false;
+    String lang = normalizeAudioLanguage(format.language);
+    if (!lang.isEmpty()) return lang.equals(wanted);
+    String label = format.label;
+    if (label == null) return false;
+    String normalizedLabel = label.trim().toLowerCase(Locale.ROOT);
+    if (normalizedLabel.isEmpty()) return false;
+    String displayName = Locale.forLanguageTag(wanted).getDisplayLanguage(Locale.ENGLISH)
+        .toLowerCase(Locale.ROOT);
+    if (normalizedLabel.equals(wanted) || normalizedLabel.equals(displayName)) return true;
+    if (normalizedLabel.startsWith(wanted + "-") || normalizedLabel.startsWith(wanted + "_")) {
+      return true;
+    }
+    if (normalizedLabel.startsWith(displayName + " ")
+        || normalizedLabel.startsWith(displayName + "(")) {
+      return true;
+    }
+    String uiCode = toUiAudioCode(wanted);
+    return !uiCode.isEmpty() && normalizedLabel.startsWith(uiCode);
   }
 
   // ------------------------------ JS bridge ------------------------------
@@ -1429,7 +1877,10 @@ public class AnimeView extends WebViewClient {
     public void videoTracks() {}
 
     @JavascriptInterface
-    public void videoAudioTrack(String id, boolean updatenow) {}
+    public void videoAudioTrack(String id, boolean updatenow) {
+      preferredAudioLang = id == null ? "" : id;
+      activity.runOnUiThread(() -> applyAudioSelectionOnUi(null));
+    }
 
     @JavascriptInterface
     public void videoTrackQuality(int id, boolean updatenow) {}

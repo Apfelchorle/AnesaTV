@@ -23,6 +23,19 @@
 # Called from Rust through JNI.
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
 
+# NextLib FFmpeg decoder JNI entry points and native-to-Java callbacks.
+# Native code resolves these classes/methods by name, so release minification
+# must preserve them.
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+-keep class androidx.media3.decoder.VideoDecoderOutputBuffer { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioDecoder { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoDecoder { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegProgressiveMediaExtractor { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegSubtitleDecoder { *; }
+
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable

@@ -2810,6 +2810,14 @@
       return onKey(typeof KBACK !== "undefined" ? KBACK : 27);
     },
     isOpen: function () { return state.open || player.open; },
+    onNativePlaybackError: function (code, message) {
+      try {
+        if (typeof pb === "undefined" || !pb || !pb.state) return;
+        if (typeof pb.playback_error !== "function") return;
+        var msg = message ? String(message) : "Playback failed. Try choosing another release.";
+        pb.playback_error("PLAYBACK ERROR", msg);
+      } catch (e) {}
+    },
     call: callBackend,
     clientDefaults: function () { return mergeClientSettings(null); },
     watchSubtitles: watchSubtitles,

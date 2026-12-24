@@ -30,8 +30,10 @@ remain stubbed; there is no provider website scraping in the app.
   and delete operations.
 - Media metadata extraction (tracks, chapters, attachments) and embedded subtitle
   extraction with sanitized ASS/SSA rendering.
-- Dedicated player overlay: native ExoPlayer on Android, bundled video.js iframe on
-  Electron.
+- Dedicated player overlay: native ExoPlayer on Android with NextLib's bundled
+  FFmpeg software decoders (HEVC/10-bit, VP8/VP9, AV1 via dav1d; AC3/EAC3/DTS/TrueHD
+  and other audio) and automatic runtime fallback from MediaCodec to FFmpeg when a
+  device decoder fails; bundled video.js iframe on Electron.
 - Settings for download directory, speed limit, connection limits, ports, persisted
   torrents, streamed downloads, PeX compatibility flag, DoH resolver URL and an
   explicit incoming-connection reachability probe.
@@ -63,8 +65,9 @@ remain stubbed; there is no provider website scraping in the app.
 
 - `anesa-core/` — Rust library and `anesa-sidecar` binary. Built with `librqbit`,
   `tokio`, `axum`, `reqwest` (rustls) and DoH-aware DNS resolution.
-- `app/` — Android shell (minSdk 22, targetSdk 34): locked-down WebView for the
-  bundled UI, JNI bridge to `libanesa_core.so`, foreground service, native ExoPlayer.
+- `app/` — Android shell (minSdk 23, compileSdk 36, targetSdk 34): locked-down
+  WebView for the bundled UI, JNI bridge to `libanesa_core.so`, foreground service,
+  native ExoPlayer with NextLib FFmpeg software decoders (GPL-3.0).
 - `electron/` — Electron main process, protocol interceptor, minimal preload, sidecar
   manager and packaging configuration.
 - `vendor/` — dev-only compatibility shims used by the packaging toolchain for
@@ -97,7 +100,7 @@ not be treated as an absolute guarantee.
   URLs matching the active backend stream port and stream path shape, through a
   data source that refuses redirects and filters headers. Loopback cleartext is
   permitted in `network_security_config.xml` on API 24+ (manifest fallback for API
-  22–23).
+  23, the current minimum).
 - **Electron lockdown:** sandboxed renderer with context isolation, no Node
   integration in the page, main-frame-only preload exposing a constrained `_JSAPI`
   surface (bounded storage, profiles, display settings, playback stubs and the
@@ -154,8 +157,10 @@ The `pack-*` scripts do not build the sidecar themselves; run
 
 ### Android
 
-Requirements: JDK 17, Android SDK 34, Android NDK `27.2.12479018`, Rust stable with
-`cargo-ndk` and Android targets. Gradle invokes `cargo ndk` to build
+Requirements: JDK 17, Android SDK 36 (platform `android-36`, build-tools 35+),
+Android NDK `27.2.12479018`, Rust stable with `cargo-ndk` and Android targets.
+NextLib `1.11.1-0.19.0` requires compileSdk 36 and minSdk 23 (the APK therefore
+supports Android 6.0 / API 23 and newer). Gradle invokes `cargo ndk` to build
 `libanesa_core.so` for the configured ABIs (debug: `arm64-v8a,armeabi-v7a,x86_64`;
 release default: `arm64-v8a`, override with `-PanesaAbis=...`).
 
@@ -193,14 +198,22 @@ CI workflows run the Rust checks, desktop packaging and Android release build; s
 - Original AnimeTV code is licensed under **Apache-2.0** — see [LICENSE](LICENSE).
 - `anesa-core`, derived from Anesa, is licensed under **BUSL-1.1** — see
   [anesa-core/LICENSE](anesa-core/LICENSE).
-- Combined distributions bundling `anesa-core` with AnimeTV are distributed under
-  BUSL-1.1 with the original Apache-2.0 notices preserved — see [NOTICE](NOTICE).
+- The Android APK bundles NextLib (`io.github.anilbeesetti:nextlib-media3ext`
+  `1.11.1-0.19.0`, <https://github.com/anilbeesetti/nextlib>) and its FFmpeg-based
+  software decoder libraries under **GPL-3.0** — see [licenses/GPL-3.0.txt](licenses/GPL-3.0.txt).
+  As a combined work, the Android APK is distributed under GPL-3.0, with the
+  original Apache-2.0 and BUSL-1.1 notices preserved; the GPL text and third-party
+  license assets are also bundled inside the APK.
+- Desktop builds bundling `anesa-core` are distributed under BUSL-1.1 with the
+  original Apache-2.0 notices preserved — see [NOTICE](NOTICE).
 
 ## Credits
 
 AnimeTV was created by Ahmad Amarullah ([amarullz.com](https://amarullz.com/)).
 The shared torrent backend is derived from Anesa by
-[Apfelchorle](https://github.com/Apfelchorle/anesa).
+[Apfelchorle](https://github.com/Apfelchorle/anesa). Android software decoding uses
+[NextLib](https://github.com/anilbeesetti/nextlib) by Anil Beesetti together with
+[FFmpeg](https://ffmpeg.org/), dav1d and libass.
 
 ## Disclaimer
 
