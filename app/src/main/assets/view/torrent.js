@@ -710,7 +710,6 @@
       loadActive(force);
     } else if (tab === "library") {
       loadLibrary();
-      loadActive(force);
     }
   }
 
@@ -757,7 +756,7 @@
     if (isManual && state.active.length === 0) {
       state.activeLoading = true;
       state.activeError = "";
-      if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library")) render();
+      if (state.open && state.stack.length === 0 && state.tab === "active") render();
     }
     Promise.all([
       callBackend("torrent_active", {}),
@@ -789,14 +788,14 @@
       }
       if (sig !== state.activeSig || isManual) {
         state.activeSig = sig;
-        if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library")) {
+        if (state.open && state.stack.length === 0 && state.tab === "active") {
           render();
         }
       }
     }).catch(function (err) {
       state.activeLoading = false;
       state.activeError = normalizeError(err);
-      if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library")) {
+      if (state.open && state.stack.length === 0 && state.tab === "active") {
         render();
       }
     }).then(function () {
@@ -805,7 +804,7 @@
   }
 
   function maybeStartActivePolling() {
-    if (state.open && state.stack.length === 0 && (state.tab === "active" || state.tab === "library") && !document.hidden) {
+    if (state.open && state.stack.length === 0 && state.tab === "active" && !document.hidden) {
       if (!state.activePollTimer) {
         state.activePollTimer = setInterval(function () {
           if (!state.open || state.stack.length > 0 || state.tab !== "active" || document.hidden) {
@@ -991,19 +990,21 @@
   }
 
   function torrentAction(action, hash, name) {
+    function refreshTab() {
+      if (state.tab === "active") loadActive(true);
+      else if (state.tab === "library") loadLibrary();
+    }
     if (action === "rescan") {
       callBackend("torrent_rescan", { hashes: [hash] }).then(function () {
         toast("Rescan started");
-        if ((state.tab === "active" || state.tab === "library")) loadActive(true);
-        else if (state.tab === "library") loadLibrary();
+        refreshTab();
       }).catch(function (err) {
         toast("Rescan failed: " + normalizeError(err));
       });
     } else if (action === "remove_bg") {
       callBackend("torrent_remove_background", { hashes: [hash] }).then(function () {
         toast("Removed from background downloads");
-        if ((state.tab === "active" || state.tab === "library")) loadActive(true);
-        else if (state.tab === "library") loadLibrary();
+        refreshTab();
       }).catch(function (err) {
         toast("Action failed: " + normalizeError(err));
       });
@@ -1012,8 +1013,7 @@
         if (!ok) return;
         callBackend("torrent_delete", { hashes: [hash] }).then(function () {
           toast("Torrent deleted");
-          if ((state.tab === "active" || state.tab === "library")) loadActive(true);
-          else if (state.tab === "library") loadLibrary();
+          refreshTab();
         }).catch(function (err) {
           toast("Delete failed: " + normalizeError(err));
         });
@@ -1077,7 +1077,7 @@
       }
     } else if (state.tab === "search") {
       renderSearchTab();
-    } else if ((state.tab === "active" || state.tab === "library")) {
+    } else if (state.tab === "active") {
       renderActiveTab();
     } else if (state.tab === "library") {
       renderLibraryTab();
@@ -1426,9 +1426,6 @@
       dom.pane.appendChild(el("div", "anesa_empty", "Your torrent library is empty."));
       return;
     }
-
-    var list = el("div", "anesa_list");
-    dom.pane.appendChild(list);
 
     var mediaIndex = getMediaIndex();
     var groups = {};

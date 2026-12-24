@@ -317,10 +317,13 @@ public class AnimeView extends WebViewClient {
       try {
         if (webViewReady) {
           webView.evaluateJavascript(
-              "(function(){try{return !!(window.AnesaUI&&window.AnesaUI.onBackPressed"
-                  + "&&window.AnesaUI.onBackPressed());}catch(e){return false;}})()",
+              "(function(){try{"
+                  + "if(window._KEYEV){return window._KEYEV(4,1)?\"1\":\"0\";}"
+                  + "if(window.AnesaUI&&window.AnesaUI.onBackPressed&&window.AnesaUI.onBackPressed()){return \"1\";}"
+                  + "return \"0\";"
+                  + "}catch(e){return \"0\";}})()",
               value -> {
-                if (!"true".equals(value)) {
+                if (!"\"1\"".equals(value) && !"true".equals(value)) {
                   try {
                     activity.finish();
                   } catch (Throwable ignored) {}
