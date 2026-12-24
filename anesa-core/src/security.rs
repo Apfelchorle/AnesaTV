@@ -34,6 +34,7 @@ const PROXY_FETCH_HOSTS: &[&str] = &[
     "cdn.myanimelist.net",
     "api-cdn.myanimelist.net",
     "raw.githubusercontent.com",
+    "artworks.thetvdb.com",
 ];
 
 /// Subpaths that are explicitly allowed on multi-purpose hosts (e.g. GitHub sponsors only).
@@ -389,6 +390,10 @@ mod tests {
         assert!(validate_proxy_fetch_url("https://cdn.myanimelist.net/images/anime/1.jpg").is_ok());
         assert!(validate_proxy_fetch_url(
             "https://raw.githubusercontent.com/Apfelchorle/AnesaTV/main/tools/ppic/ppic.json"
+        )
+        .is_ok());
+        assert!(validate_proxy_fetch_url(
+            "https://artworks.thetvdb.com/banners/episodes/123/evl-456.jpg"
         )
         .is_ok());
         assert!(validate_proxy_fetch_url("http://graphql.anilist.co/").is_err());

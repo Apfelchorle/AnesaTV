@@ -88,6 +88,14 @@ public class MainActivity extends Activity {
     }
   }
 
+  @Override
+  protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    super.onActivityResult(requestCode, resultCode, data);
+    if (aView != null) {
+      aView.onActivityResult(requestCode, resultCode, data);
+    }
+  }
+
   /**
    * Translate Android key codes to the WebView UI's numeric key events.
    * Returns true when the event was consumed by the UI.

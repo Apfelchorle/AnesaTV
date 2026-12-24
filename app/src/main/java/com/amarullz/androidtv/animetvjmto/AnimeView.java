@@ -13,7 +13,9 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.util.Base64;
@@ -46,6 +48,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
@@ -76,6 +79,8 @@ public class AnimeView extends WebViewClient {
   private static final int MAX_PROXY_TARGET = 8192;
   private static final int MAX_PROXY_REQUEST_BODY = 1024 * 1024;
   private static final long UI_QUERY_TIMEOUT_MS = 2000;
+  private static final int REQUEST_PICK_DOWNLOAD_DIR = 41205;
+  private static final String EXTRA_INITIAL_URI = "android.provider.extra.INITIAL_URI";
 
   private static final String MAIN_CSP =
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -129,6 +134,7 @@ public class AnimeView extends WebViewClient {
   private long savedPositionMs = 0;
   private boolean savedWasPlaying = false;
   private volatile boolean imeVisible = false;
+  private int pendingFolderCallback = 0;
 
   private final SharedPreferences viewPrefs;
   private volatile int profileSel = -1;
@@ -283,6 +289,129 @@ public class AnimeView extends WebViewClient {
         } catch (Throwable ignored) {}
       }
     });
+  }
+
+  /** Receive the SAF folder picker result and hand the mapped path to JS. */
+  public void onActivityResult(int requestCode, int resultCode, Intent data) {
+    if (requestCode != REQUEST_PICK_DOWNLOAD_DIR) return;
+    int cbnum = pendingFolderCallback;
+    pendingFolderCallback = 0;
+    if (cbnum == 0) return;
+    String path = null;
+    if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+      Uri tree = data.getData();
+      try {
+        int flags = data.getFlags()
+            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        if (flags != 0) {
+          activity.getContentResolver().takePersistableUriPermission(tree, flags);
+        }
+      } catch (Throwable ignored) {}
+      path = resolveTreeUriToPath(tree);
+      if (path == null) {
+        Toast.makeText(activity, "Choose a folder on local storage", Toast.LENGTH_SHORT).show();
+      } else {
+        File dir = new File(path);
+        if (!dir.isDirectory()) {
+          path = null;
+          Toast.makeText(activity, "Selected folder no longer exists", Toast.LENGTH_SHORT).show();
+        } else if (!dir.canWrite()) {
+          path = null;
+          Toast.makeText(activity,
+              "That folder is not writable by AnimeTV; choose a writable folder",
+              Toast.LENGTH_LONG).show();
+        }
+      }
+    }
+    deliverFolderResult(cbnum, path);
+  }
+
+  private void deliverFolderResult(int cbnum, String path) {
+    if (cbnum == 0) return;
+    final String valueJson = path == null ? "null" : JSONObject.quote(path);
+    activity.runOnUiThread(() -> {
+      try {
+        if (webView != null) {
+          webView.evaluateJavascript(
+              "try{_API.asyncPrompCb(" + cbnum + "," + valueJson + ");}catch(e){}", null);
+        }
+      } catch (Throwable ignored) {}
+    });
+  }
+
+  /** Map a local-storage SAF tree URI back to an absolute filesystem path. */
+  private static String resolveTreeUriToPath(Uri tree) {
+    try {
+      if (tree == null || !"content".equalsIgnoreCase(tree.getScheme())) return null;
+      String authority = tree.getAuthority();
+      String docId = DocumentsContract.getTreeDocumentId(tree);
+      if (docId == null || docId.isEmpty() || docId.indexOf('\0') >= 0) return null;
+      if ("com.android.providers.downloads.documents".equals(authority)) {
+        if (!docId.startsWith("raw:")) return null;
+        String raw = docId.substring(4);
+        if (!raw.startsWith("/")) return null;
+        File rawDir = new File(raw);
+        if (!rawDir.isDirectory()) return null;
+        String canon = rawDir.getCanonicalPath();
+        String storageRoot = new File("/storage").getCanonicalPath();
+        if (!canon.startsWith(storageRoot + File.separator)) return null;
+        return canon;
+      }
+      if (!"com.android.externalstorage.documents".equals(authority)) return null;
+      int sep = docId.indexOf(':');
+      if (sep <= 0) return null;
+      String volume = docId.substring(0, sep);
+      String rel = sep + 1 < docId.length() ? docId.substring(sep + 1) : "";
+      File base;
+      if ("primary".equalsIgnoreCase(volume)) {
+        base = Environment.getExternalStorageDirectory();
+      } else if ("home".equalsIgnoreCase(volume)) {
+        base = new File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOCUMENTS);
+      } else if (volume.matches("[A-Za-z0-9._-]+")) {
+        base = new File("/storage", volume);
+      } else {
+        return null;
+      }
+      if (!rel.isEmpty()) {
+        if (rel.startsWith("/")) return null;
+        for (String part : rel.split("/")) {
+          if ("..".equals(part)) return null;
+        }
+      }
+      File dir = rel.isEmpty() ? base : new File(base, rel);
+      if (!dir.isDirectory()) return null;
+      String baseCanon = base.getCanonicalPath();
+      String dirCanon = dir.getCanonicalPath();
+      if (!dirCanon.equals(baseCanon) && !dirCanon.startsWith(baseCanon + File.separator)) {
+        return null;
+      }
+      return dirCanon;
+    } catch (Throwable t) {
+      return null;
+    }
+  }
+
+  /** Initial SAF location for the current download directory, if local. */
+  private static Uri treeUriForPath(String rawPath) {
+    if (rawPath == null || rawPath.isEmpty()) return null;
+    try {
+      File dir = new File(rawPath).getCanonicalFile();
+      if (!dir.isDirectory()) return null;
+      String extRoot = Environment.getExternalStorageDirectory().getCanonicalPath();
+      String path = dir.getPath();
+      String rel = "";
+      if (path.equals(extRoot)) {
+        rel = "";
+      } else if (path.startsWith(extRoot + File.separator)) {
+        rel = path.substring(extRoot.length() + 1).replace(File.separatorChar, '/');
+      } else {
+        return null;
+      }
+      return DocumentsContract.buildDocumentUri(
+          "com.android.externalstorage.documents", "primary:" + rel);
+    } catch (Throwable t) {
+      return null;
+    }
   }
 
   @Override
@@ -1220,6 +1349,36 @@ public class AnimeView extends WebViewClient {
         webView.evaluateJavascript(
             "try{_API.asyncPrompCb(" + cbnum + "," + valueJson + ");}catch(e){}", null);
       } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
+    public void pickFolder(int cbnum, String initialPath) {
+      activity.runOnUiThread(() -> {
+        if (pendingFolderCallback != 0) {
+          int old = pendingFolderCallback;
+          pendingFolderCallback = 0;
+          deliverFolderResult(old, null);
+        }
+        pendingFolderCallback = cbnum;
+        try {
+          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+          intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+              | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+              | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+          intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+          Uri initial = treeUriForPath(initialPath);
+          if (initial != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent.putExtra(EXTRA_INITIAL_URI, initial);
+          }
+          activity.startActivityForResult(intent, REQUEST_PICK_DOWNLOAD_DIR);
+        } catch (Throwable t) {
+          pendingFolderCallback = 0;
+          deliverFolderResult(cbnum, null);
+          try {
+            Toast.makeText(activity, "Folder picker unavailable", Toast.LENGTH_SHORT).show();
+          } catch (Throwable ignored) {}
+        }
+      });
     }
 
     // ---------------------- Crypto helpers ----------------------

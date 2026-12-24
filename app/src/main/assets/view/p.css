@@ -1036,6 +1036,29 @@
   margin-left:.5vh;
 }
 
+/* ------------------------------ episode cards (portrait) ----------------------------- */
+#pb_episodes div {
+  width: 52vh;
+  height: 15.5vh;
+  padding: 0;
+}
+#pb_episodes div .epthumb {
+  width: 26.5vh;
+}
+#pb_episodes div .eptxt {
+  left: 27.5vh;
+  top: .5vh;
+  bottom: 1vh;
+}
+#pb_episodes div .epbar {
+  left: 27.5vh;
+}
+#pb_episodes div.playing:after {
+  width: 26.5vh;
+  height: 2.4vh;
+  line-height: 2.4vh;
+}
+
 
 /* ------------------------------ view informative ----------------------------- */
 .view-informative .home_list {

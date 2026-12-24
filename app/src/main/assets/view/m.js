@@ -4515,7 +4515,13 @@ var torrent_source={
       status duration format seasonYear season episodes isAdult description
       nextAiringEpisode { episode }
       genres
-      startDate { year }
+      startDate { year month day }
+      aired: airingSchedule(page:1, perPage:50, notYetAired:false){
+        n: nodes { a: airingAt e: episode }
+      }
+      notaired: airingSchedule(page:1, perPage:50, notYetAired:true){
+        n: nodes { a: airingAt e: episode }
+      }
     }
   }`,
   mediaFromMal:function(malId, cb){
@@ -4562,6 +4568,7 @@ var torrent_source={
       var t=torrent_source.tooltip(d);
       var o={
         idMal:d.idMal,
+        anilistId:d.id,
         title:t.title,
         title_jp:t.title_jp,
         synopsis:t.synopsis,
@@ -7497,7 +7504,10 @@ const bannerCacher={
           o=null;
         }
       }
-      bannerCacher.apiCache[vkey]=o;
+      /* Only cache valid payloads so a temporary failure can be retried */
+      if (o && (o.episodes || o.titles)){
+        bannerCacher.apiCache[vkey]=o;
+      }
       cb(o);
     },
     {
@@ -7552,6 +7562,286 @@ const bannerCacher={
     requestAnimationFrame(function(){
       cb(val?val:null);
     });
+  }
+};
+/****************************** EPISODE META ******************************/
+/* Ported from Anesa's episode metadata pipeline (ani.zip + AniList
+   airing schedules + ThaUnknown's filler list). */
+const episodeMeta={
+  fillers:null,
+  _filler_cbs:null,
+  _fmt:null,
+
+  /* Filler list is fetched once per session through the same-origin proxy */
+  filler_list:function(cb){
+    if (episodeMeta.fillers){
+      requestAnimationFrame(function(){
+        cb(episodeMeta.fillers);
+      });
+      return;
+    }
+    if (episodeMeta._filler_cbs){
+      episodeMeta._filler_cbs.push(cb);
+      return;
+    }
+    episodeMeta._filler_cbs=[cb];
+    $ap('https://raw.githubusercontent.com/ThaUnknown/filler-scrape/master/filler.json',function(r){
+      var o={};
+      if (r.ok&&r.responseText){
+        try{
+          o=JSON.parse(r.responseText);
+        }catch(e){
+          o={};
+        }
+      }
+      episodeMeta.fillers=o;
+      var cbs=episodeMeta._filler_cbs;
+      episodeMeta._filler_cbs=null;
+      for (var i=0;i<cbs.length;i++){
+        try{
+          cbs[i](o);
+        }catch(e){}
+      }
+    });
+  },
+
+  notes:function(s){
+    if (!s){
+      return '';
+    }
+    return (s+'').replace(/\n?\(?Source: [^)]+\)?\n?/m,'')
+      .replace(/\n?Notes?:[ |\n][^\n]+\n?/m,'');
+  },
+
+  since:function(date){
+    try{
+      var fmt=episodeMeta._fmt||(episodeMeta._fmt=new Intl.RelativeTimeFormat('en'));
+      var ranges={
+        years: 3600*24*365,
+        months: 3600*24*30,
+        weeks: 3600*24*7,
+        days: 3600*24,
+        hours: 3600,
+        minutes: 60,
+        seconds: 1
+      };
+      var secs=((date&&date.getTime?date.getTime():+date)-Date.now())/1000;
+      for (var key in ranges){
+        if (ranges[key]<Math.abs(secs)){
+          return fmt.format(Math.round(secs/ranges[key]), key);
+        }
+      }
+      return 'now';
+    }catch(e){
+      return '';
+    }
+  },
+
+  /* Anesa: episodes() - episode count from AniList schedules or mappings */
+  count:function(media, eps){
+    if (media&&media.episodes){
+      return toInt(media.episodes)||0;
+    }
+    var upcoming=0;
+    var past=0;
+    var mappings=(eps&&eps.episodeCount)?toInt(eps.episodeCount)||0:0;
+    try{
+      var a=(media&&media.aired&&media.aired.n)?media.aired.n:[];
+      var b=(media&&media.notaired&&media.notaired.n)?media.notaired.n:[];
+      if (a.length) upcoming=toInt(a[a.length-1].e)||0;
+      if (b.length) past=toInt(b[b.length-1].e)||0;
+    }catch(e){}
+    return Math.max(upcoming,past,mappings);
+  },
+
+  /* Anesa: dedupeAiring() */
+  dedupeAiring:function(media){
+    var out=[];
+    if (!media){
+      return out;
+    }
+    var all=((media.aired&&media.aired.n)?media.aired.n:[])
+      .concat((media.notaired&&media.notaired.n)?media.notaired.n:[]);
+    for (var i=0;i<all.length;i++){
+      var v=all[i];
+      if (!v){
+        continue;
+      }
+      var dup=false;
+      for (var j=0;j<out.length;j++){
+        if (out[j].e===v.e){
+          dup=true;
+          break;
+        }
+      }
+      if (!dup){
+        out.push({a:toInt(v.a)||toInt(v.airingAt)||0,e:toInt(v.e)||toInt(v.episode)||0});
+      }
+    }
+    return out;
+  },
+
+  isMovie:function(media){
+    if (!media){
+      return false;
+    }
+    if (media.format=='MOVIE'){
+      return true;
+    }
+    var names=[];
+    if (media.title){
+      for (var k in media.title){
+        if (media.title[k]) names.push(media.title[k]);
+      }
+    }
+    if (media.synonyms){
+      for (var i=0;i<media.synonyms.length;i++){
+        names.push(media.synonyms[i]);
+      }
+    }
+    for (var i=0;i<names.length;i++){
+      if ((names[i]+'').toLowerCase().indexOf('movie')>-1){
+        return true;
+      }
+    }
+    return ((toInt(media.duration)||0)>80)&&((toInt(media.episodes)||0)===1);
+  },
+
+  isSingleEpisode:function(media){
+    if (!media){
+      return false;
+    }
+    return ((toInt(media.episodes)||0)===1)||
+      (episodeMeta.isMovie(media)&&!media.episodes);
+  },
+
+  /* Anesa: episodeByAirDate() - closest episode by air date, tie-break
+     by episode number */
+  byAirDate:function(alDate, filtered, episode){
+    if (!alDate||!+alDate){
+      return filtered[''+episode];
+    }
+    var list=[];
+    var bestDate=0;
+    for (var k in filtered){
+      var curr=filtered[k];
+      if (!list.length){
+        list=[curr];
+        bestDate=Math.abs(+new Date(curr.airdate||0)-+alDate);
+        continue;
+      }
+      var currDate=Math.abs(+new Date(curr.airdate||0)-+alDate);
+      if (currDate===bestDate){
+        list.push(curr);
+      }
+      else if (currDate<bestDate){
+        list=[curr];
+        bestDate=currDate;
+      }
+    }
+    if (!list.length){
+      return filtered[''+episode];
+    }
+    var best=list[0];
+    for (var i=1;i<list.length;i++){
+      if (Math.abs((toInt(list[i].episode)||0)-episode)<
+          Math.abs((toInt(best.episode)||0)-episode)){
+        best=list[i];
+      }
+    }
+    return best;
+  },
+
+  /* Anesa: makeEpisodeList() - builds per-episode metadata for
+     episodes 1..count, validating by air date when specials exist */
+  make:function(media, epsRes, fillers){
+    var count=episodeMeta.count(media,epsRes);
+    var schedule={};
+    var air=episodeMeta.dedupeAiring(media);
+    for (var i=0;i<air.length;i++){
+      schedule[air[i].e]=new Date(air[i].a*1000);
+    }
+    if (!schedule[1]&&episodeMeta.isSingleEpisode(media)&&media&&media.startDate){
+      schedule[1]=new Date(
+        toInt(media.startDate.year)||0,
+        ((toInt(media.startDate.month)||1)-1),
+        toInt(media.startDate.day)||1
+      );
+    }
+
+    var filtered={};
+    var now=Date.now();
+    var raw=(epsRes&&epsRes.episodes)?epsRes.episodes:{};
+    for (var key in raw){
+      var val=raw[key];
+      if (!val){
+        continue;
+      }
+      filtered[key]={
+        episode:val.episode,
+        image:val.image||null,
+        title:val.title||null,
+        summary:(val.summary!==undefined&&val.summary!==null)?val.summary:(val.overview||null),
+        overview:val.overview||null,
+        rating:val.rating||null,
+        runtime:val.runtime||null,
+        length:val.length||null,
+        airdate:val.airdate||val.airDate||null,
+        anidbEid:(val.anidbEid!==undefined)?val.anidbEid:null,
+        tvdbId:(val.tvdbId!==undefined)?val.tvdbId:null,
+        absoluteEpisodeNumber:(val.absoluteEpisodeNumber!==undefined)?val.absoluteEpisodeNumber:null,
+        airdatems:(val.airdate||val.airDate)?+new Date(val.airdate||val.airDate):null
+      };
+    }
+
+    var hasSpecial=!!(epsRes&&epsRes.specialCount);
+    var hasCountMatch=episodeMeta.count(media,epsRes)===
+      ((epsRes&&epsRes.episodeCount)?toInt(epsRes.episodeCount)||0:0);
+
+    var fl=null;
+    if (media&&fillers){
+      try{
+        fl=fillers[media.id+''];
+      }catch(e){
+        fl=null;
+      }
+    }
+
+    var out=[];
+    for (var ep=1;ep<=count;ep++){
+      var airingAt=schedule[ep];
+      var hasEpisode=!!(raw&&raw[ep]);
+      var needsValidation=!(!hasSpecial||(hasEpisode&&hasCountMatch));
+      var resolved=needsValidation?episodeMeta.byAirDate(airingAt,filtered,ep):filtered[''+ep];
+      /* Consume used entries so specials can't be matched twice */
+      if (needsValidation&&resolved){
+        for (var key in filtered){
+          var value=filtered[key];
+          if (((value.anidbEid!==null)&&(value.anidbEid===resolved.anidbEid))||
+              ((value.airdatems!==null)&&(value.airdatems<
+                ((resolved.airdatems!==null)?resolved.airdatems:now)))){
+            delete filtered[key];
+          }
+        }
+      }
+      resolved=resolved||{};
+      out.push({
+        episode:ep,
+        image:resolved.image,
+        titles:resolved.title,
+        summary:resolved.summary,
+        rating:resolved.rating,
+        length:resolved.length,
+        runtime:resolved.runtime,
+        airdate:resolved.airdate,
+        airingAt:airingAt?+airingAt:null,
+        filler:!!(fl&&(fl.indexOf?fl.indexOf(ep)>-1:false)),
+        anidbEid:resolved.anidbEid,
+        tvdbId:resolved.tvdbId,
+        absoluteEpisodeNumber:resolved.absoluteEpisodeNumber
+      });
+    }
+    return out;
   }
 };
 /****************************** RATING ******************************/
@@ -9635,6 +9925,7 @@ const pb={
     var url=torrent_source.prefix+(m.id||0)+'#'+epnum;
     var data={
       idMal:m.idMal||0,
+      anilistId:m.id||0,
       title:title,
       title_jp:title,
       synopsis:'',
@@ -11702,6 +11993,7 @@ const pb={
         pb.pb_track_pos.innerHTML=sec2ts(pos,dur<3600);
         pb.pb_track_dur.innerHTML=sec2ts(dur,dur<3600);
         pb.update_malist_ep(dr);
+        pb.ep_progress_update(dr);
         // if (pb.cfg_data.preloadep && (dr>80) && (pb.preload_started==0)){
           //  pb.preload_ep();
         // }
@@ -12117,6 +12409,130 @@ const pb={
     }
   },
 
+  /* Enrich pb.data.ep with ani.zip + AniList airing metadata (Anesa-style) */
+  ep_enrich:function(id, media, epsRes, fillers){
+    if (!pb.data||!pb.data.ep||!pb.data.ep.length){
+      return;
+    }
+    var list=episodeMeta.make(media,epsRes,fillers);
+    if (!list.length){
+      return;
+    }
+    var count=list.length;
+    /* Extend the episode list when known airing data exceeds it */
+    var last_ep=toInt(pb.data.ep[pb.data.ep.length-1].ep)||pb.data.ep.length;
+    if (count>last_ep){
+      for (var i=last_ep+1;i<=count;i++){
+        pb.data.ep.push({
+          ep:i,
+          url:torrent_source.prefix+id+'#'+i,
+          active:false,
+          filler:false,
+          title:'Episode '+i,
+          streams:[{provider:'torrent',id:i}],
+          svs:{torrent:i}
+        });
+      }
+    }
+    var byEp={};
+    for (var i=0;i<pb.data.ep.length;i++){
+      byEp[pb.data.ep[i].ep]=pb.data.ep[i];
+    }
+    for (var i=0;i<list.length;i++){
+      var src=list[i];
+      var d=byEp[src.episode];
+      if (!d){
+        continue;
+      }
+      d.img=src.image;
+      d.titles=src.titles;
+      d.summary=src.summary;
+      d.rating=src.rating;
+      d.length=src.length;
+      d.runtime=src.runtime;
+      d.airdate=src.airdate;
+      d.airingAt=src.airingAt;
+      d.filler=src.filler;
+      d.anidbEid=src.anidbEid;
+      d.tvdbId=src.tvdbId;
+      d.absoluteEpisodeNumber=src.absoluteEpisodeNumber;
+      if (src.titles){
+        var tt=src.titles['en']||src.titles['x-jat']||'';
+        if (tt){
+          d.title=tt;
+        }
+      }
+    }
+  },
+
+  /* Watched / target state from AniList + MAL list entries (Anesa-style) */
+  ep_watch_state:function(epnum){
+    var prog=0;
+    var completed=false;
+    var rewatching=false;
+    var my=pb.MAL.myanilist;
+    var mm=pb.MAL.mymal;
+    if (my&&my.id){
+      if (my.status=='COMPLETED'){
+        completed=true;
+      }
+      if (my.status=='REPEATING'){
+        rewatching=true;
+      }
+      if ((toInt(my.progress)||0)>prog){
+        prog=toInt(my.progress)||0;
+      }
+    }
+    if (mm&&mm.id){
+      var st=((mm.status||'')+'').toUpperCase();
+      if (st=='COMPLETED'){
+        completed=true;
+      }
+      if (st=='REPEATING'||st=='REWATCHING'){
+        rewatching=true;
+      }
+      if ((toInt(mm.progress)||0)>prog){
+        prog=toInt(mm.progress)||0;
+      }
+    }
+    if (completed){
+      prog=0;
+    }
+    return {
+      watched:((prog>=epnum)&&!completed),
+      completed:completed,
+      rewatching:rewatching,
+      target:((prog+1)===epnum)
+    };
+  },
+
+  /* Update the playing episode card's progress bar */
+  ep_progress_update:function(dr){
+    var el=pb.pb_episodes._prog_el;
+    if (el){
+      el.style.width=dr+'%';
+    }
+  },
+
+  /* Refresh watch-state classes on the rendered cards without rebuilding */
+  ep_update_watch_states:function(){
+    var kids=(pb.pb_episodes&&pb.pb_episodes.P)?pb.pb_episodes.P.children:null;
+    if (!kids){
+      return;
+    }
+    for (var i=0;i<kids.length;i++){
+      var hl=kids[i];
+      var d=(hl._epidx!==undefined)?pb.data.ep[hl._epidx]:null;
+      if (!d){
+        continue;
+      }
+      var st=pb.ep_watch_state(toInt(d.ep)||0);
+      hl.classList.toggle('watched',st.watched);
+      hl.classList.toggle('completed',st.completed);
+      hl.classList.toggle('target',st.target&&!d.active);
+    }
+  },
+
   init_episode_title:function(d,idx){
     if (d.active){
       pb.ep_index=idx;
@@ -12133,8 +12549,9 @@ const pb={
   },
 
   init_episode:function(start, spos){
-    var paging_sz=50;
+    var paging_sz=16;
     pb.menu_clear(pb.pb_episodes);
+    pb.pb_episodes._prog_el=null;
     if (pb.data.ep&&pb.data.ep.length){
       if (start<0){
         start=0;
@@ -12151,31 +12568,82 @@ const pb={
       var act=null;
       var first_ep='';
       var last_ep='';
+      var dur_fallback=0;
+      try{
+        dur_fallback=toInt((pb.MAL.anilist&&pb.MAL.anilist.duration)||0)||0;
+      }catch(e){}
       for (var i=start;((i<pb.data.ep.length)&&(i<start+paging_sz));i++){
         var d=pb.data.ep[i];
-        var adh='';
         var action_value=d.url;
         if (__SD3||__SD5||__SD6){
           action_value='>'+d.url;
         }
-        var hl=$n('div',d.active?'playing':'',{action:action_value,arg:pb.tip_value+';1'},pb.pb_episodes.P,special(d.ep)+adh);
+        var st=pb.ep_watch_state(toInt(d.ep)||0);
+        var cls='';
+        if (d.active) cls+=' playing';
+        if (d.img) cls+=' hasbg';
+        if (d.filler) cls+=' filler';
+        if (d.dub) cls+=' havedub';
+        if (st.watched) cls+=' watched';
+        if (st.completed) cls+=' completed';
+        if (st.target&&!d.active) cls+=' target';
+        var len=toInt(d.length)||toInt(d.runtime)||dur_fallback;
+        var wdate=(d.airingAt||d.airdate||0);
+        var stats='';
+        if (len){
+          stats+='<i class="eplen">'+len+'m</i>';
+        }
+        if (d.rating){
+          stats+='<i class="eprate"><c>star</c>'+special(d.rating)+'</i>';
+        }
+        if (wdate){
+          var wtxt=episodeMeta.since(new Date(wdate));
+          if (wtxt){
+            stats+='<i class="epdate">'+special(wtxt)+'</i>';
+          }
+        }
+        var sumtxt='';
+        if (d.summary){
+          sumtxt=special(episodeMeta.notes(d.summary));
+        }
+        var bar='';
+        if (d.active){
+          bar='<span class="epbar"><b></b></span>';
+        }
+        else if (st.watched||st.completed){
+          bar='<span class="epbar epbar_done"></span>';
+        }
+        var html='<span class="epthumb"></span>'+
+          '<span class="eptxt">'+
+            '<b>'+(d.ep)+'. '+(d.title?special(d.title):'Episode '+d.ep)+'</b>'+
+            (sumtxt?'<span class="epsum">'+sumtxt+'</span>':'')+
+            (stats?'<span class="epstat">'+stats+'</span>':'')+
+          '</span>'+bar+
+          (d.filler?'<i class="epfiller">FILLER</i>':'')+
+          (d.dub?'<c class="dubinfo">mic</c>':'');
+        var hl=$n('div',cls,{action:action_value,arg:pb.tip_value+';1'},pb.pb_episodes.P,html);
+        hl._epidx=i;
         if (d.img){
-          hl.style.backgroundImage='linear-gradient(180deg, rgba(0, 0, 0, .1), rgba(0, 0, 0, .6)), url('+$img(d.img)+')';
-          hl.classList.add('hasbg');
+          var th=hl.querySelector('.epthumb');
+          if (th){
+            th.style.backgroundImage='linear-gradient(180deg, rgba(0,0,0,.05), rgba(0,0,0,.45)), url('+$img(d.img)+')';
+          }
         }
         if (d.title)
           hl.setAttribute('data-title',d.title);
         if (d.active){
           act=hl;
           pb.init_episode_title(d,i);
-        }
-        if (d.filler){
-          hl.classList.add('filler');
-          hl.innerHTML+='<i>FILLER</i>';
-        }
-        if (d.dub){
-          hl.classList.add('havedub');
-          hl.innerHTML+='<c class="dubinfo">mic</c>';
+          var pb_el=hl.querySelector('.epbar b');
+          if (pb_el){
+            pb.pb_episodes._prog_el=pb_el;
+            try{
+              var vt=pb.vid_get_time();
+              if (vt&&vt.duration>0){
+                pb_el.style.width=((vt.position/vt.duration)*100)+'%';
+              }
+            }catch(e){}
+          }
         }
         if (!first_ep) first_ep=d.ep;
         last_ep=d.ep;
@@ -12330,6 +12798,9 @@ const pb={
           _MAL.update_epel(pb.MAL.mymal.id,pb.MAL.mymal.vid,cep,false);
         }
       }
+      try{
+        pb.ep_update_watch_states();
+      }catch(e){}
     }
   },
 
@@ -12512,30 +12983,27 @@ const pb={
     }
     */
 
-    /* load ep images */
-    if (id){
-      bannerCacher.aniApi(id,function(r){
-        if ('episodes' in r){
-          var rep=r.episodes;
-          for (var i=0;i<pb.data.ep.length;i++){
-            var d=pb.data.ep[i];
-            if (d.ep in rep){
-              var rp=rep[d.ep];
-              if (!d.img && rp.image){
-                d.img=rp.image;
-              }
-              if (rp.title){
-                if (('en' in rp.title) && (rp.title['en'])){
-                  d.title=rp.title['en'];
-                }
-                else if ((!d.title) && ('x-jat' in rp.title) && (rp.title['x-jat'])){
-                  d.title=rp.title['x-jat'];
-                }
-              }
-            }
-          }
-          pb.init_episode(-1, 0);
+    /* Enrich episodes (thumbnails, titles, summaries, air dates, filler) */
+    if (id && pb.data && pb.data.ep && pb.data.ep.length){
+      var cur_data=pb.data;
+      var rel_media=null;
+      try{
+        if (pb.MAL.anilist && pb.MAL.anilist.id===id){
+          rel_media=pb.MAL.anilist;
         }
+        else if (_MAL.aldata && _MAL.aldata['anilistmedia_'+id] &&
+            _MAL.aldata['anilistmedia_'+id].id===id){
+          rel_media=_MAL.aldata['anilistmedia_'+id];
+        }
+      }catch(e){}
+      bannerCacher.aniApi(id,function(epsRes){
+        episodeMeta.filler_list(function(fillers){
+          if (pb.data!==cur_data){
+            return;
+          }
+          pb.ep_enrich(id,rel_media,epsRes,fillers);
+          pb.init_episode(-1, 0);
+        });
       });
     }
 
@@ -12694,7 +13162,8 @@ const pb={
                     pb.MAL.mymal={
                       id:ms.id,
                       vid:vid,
-                      progress:ms.my_list_status.num_episodes_watched
+                      progress:ms.my_list_status.num_episodes_watched,
+                      status:ms.my_list_status.status
                     };
                   }
                 }catch(e){}
@@ -12707,16 +13176,17 @@ const pb={
             pb.MAL_RELREC(v.match.id);
           }
         }
-        if (v.match.mediaListEntry){
+        if (v.match && v.match.mediaListEntry){
           var vid = 'anilist_'+v.match.mediaListEntry.id;
           pb.MAL.myanilist={
             id:v.match.mediaListEntry.id,
             vid:vid,
-            progress:v.match.mediaListEntry.progress
+            progress:v.match.mediaListEntry.progress,
+            status:v.match.mediaListEntry.status
           };
         }
         track_popup();
-      },1,10,true, true);
+      },1,10,false, true);
     }
     else if (!notrack){
       if (pb.MAL.anilist && pb.MAL.anilist.id){
@@ -15807,6 +16277,7 @@ const home={
         AnesaUI.init();
       }
     }catch(e){}
+    home.settings.torrent_load();
 
     home.home_scroll_mask.onscroll=function(){
       if (this.scrollTop>window.outerWidth*0.05){
@@ -15979,6 +16450,8 @@ const home={
     initmore_done:false,
     torrent_settings:null,
     torrent_state:{},
+    torrent_load_seq:0,
+    torrent_save_seq:0,
     torrent_call:function(method, params){
       if (!window.AnesaUI || typeof AnesaUI.call!=='function'){
         return Promise.reject(new Error("Torrent bridge unavailable"));
@@ -15989,17 +16462,26 @@ const home={
       if (!window.AnesaUI || typeof AnesaUI.call!=='function'){
         return;
       }
+      var seq=++home.settings.torrent_load_seq;
+      var saveSeqAtRequest=home.settings.torrent_save_seq;
       home.settings.torrent_state={};
       home.settings.torrent_call("get_settings",{}).then(function(s){
+        /* Ignore a stale load, or one overtaken by a local toggle. */
+        if (seq!==home.settings.torrent_load_seq) return;
+        if (saveSeqAtRequest!==home.settings.torrent_save_seq) return;
         home.settings.torrent_settings=s;
         home.settings.torrent_update();
-      }).catch(function(){});
+      }).catch(function(){
+        if (seq===home.settings.torrent_load_seq && !home.settings.torrent_settings){
+          _API.showToast("Failed to load torrent settings");
+        }
+      });
     },
     torrent_check:function(el,on){
       if (!el) return;
       var c=el.firstElementChild;
       if (!c) return;
-      c.className='check';
+      c.className='check'+(on?' checked':'');
       c.innerHTML=on?'check':'clear';
     },
     torrent_value:function(el,txt){
@@ -16037,7 +16519,11 @@ const home={
     },
     torrent_save:function(partial){
       var s=home.settings.torrent_settings;
-      if (!s) return;
+      if (!s){
+        _API.showToast("Torrent settings are not ready");
+        home.settings.torrent_load();
+        return;
+      }
       var merged=(window.AnesaUI&&typeof AnesaUI.clientDefaults==='function')
         ? AnesaUI.clientDefaults()
         : JSON.parse(JSON.stringify(s.torrentSettings||{}));
@@ -16052,10 +16538,27 @@ const home={
           merged[changed]=partial[changed];
         }
       }
+      var prevTorrent=JSON.parse(JSON.stringify(current));
+      var mine=++home.settings.torrent_save_seq;
+      /* Optimistically reflect the toggle; roll back if the core rejects it. */
+      try{
+        var optimistic=JSON.parse(JSON.stringify(s));
+        optimistic.torrentSettings=merged;
+        home.settings.torrent_settings=optimistic;
+        home.settings.torrent_update();
+      }catch(e){}
       home.settings.torrent_call("update_settings",{settings:merged}).then(function(updated){
+        if (mine!==home.settings.torrent_save_seq) return;
         home.settings.torrent_settings=updated;
         home.settings.torrent_update();
       }).catch(function(){
+        if (mine!==home.settings.torrent_save_seq) return;
+        try{
+          var rollback=JSON.parse(JSON.stringify(home.settings.torrent_settings||s));
+          rollback.torrentSettings=prevTorrent;
+          home.settings.torrent_settings=rollback;
+          home.settings.torrent_update();
+        }catch(e){}
         _API.showToast("Failed to save torrent settings");
       });
     },
@@ -16065,34 +16568,52 @@ const home={
       function ready(){
         if (!s){
           _API.showToast("Torrent settings are not ready");
+          home.settings.torrent_load();
           return false;
         }
         return true;
       }
-      if (key=='torrent_dldir'){
-        if (!ready()) return;
-        _API.textPrompt("Download Folder","Enter an existing absolute folder path:",
-          false,512,(s.torrentPath||''),function(val){
-            if (val===null) return;
-            val=(val+'').trim();
-            if (!val) return;
-            home.settings.torrent_call("set_download_dir",{path:val})
-              .then(function(updated){
-                home.settings.torrent_settings=updated;
-                home.settings.torrent_update();
-                _API.showToast("Download folder updated");
-              }).catch(function(){
-                _API.showToast("Invalid download folder");
-              });
-          });
-      }
-      else if (key=='torrent_space'){
+      if (key=='torrent_space'){
         home.settings.torrent_call("torrent_check_available_space",{})
           .then(function(bytes){
             _API.showToast("Available space: "+home.settings.size_text(bytes));
           }).catch(function(){
             _API.showToast("Failed to check available space");
           });
+        return;
+      }
+      if (key=='torrent_nzb'){
+        _API.showToast("NZB / Usenet is not implemented");
+        return;
+      }
+      if (!ready()) return;
+      if (key=='torrent_dldir'){
+        var applyFolder=function(val){
+          if (val===null || val===undefined) return;
+          val=(val+'').trim();
+          if (!val) return;
+          home.settings.torrent_call("set_download_dir",{path:val})
+            .then(function(updated){
+              home.settings.torrent_settings=updated;
+              home.settings.torrent_update();
+              _API.showToast("Download folder updated");
+            }).catch(function(err){
+              _API.showToast("Invalid download folder"+
+                (err&&err.message?": "+err.message:""));
+            });
+        };
+        if (!_ISELECTRON && typeof _JSAPI.pickFolder==='function'){
+          var folderCb=++_API.asyncPrompCbn;
+          _API.asyncPrompCbs["cb_"+folderCb]=applyFolder;
+          try{
+            _JSAPI.pickFolder(folderCb, s.torrentPath||'');
+            return;
+          }catch(e){
+            delete _API.asyncPrompCbs["cb_"+folderCb];
+          }
+        }
+        _API.textPrompt("Download Folder","Enter an existing absolute folder path:",
+          false,512,(s.torrentPath||''),applyFolder);
       }
       else if (key=='torrent_incoming'){
         if (!ready()) return;
@@ -19390,6 +19911,7 @@ const _MAL={
           title{
             romaji
             english
+            native
           }
           coverImage{
             large
@@ -19413,6 +19935,12 @@ const _MAL={
           popularity
           trending
           genres
+          aired: airingSchedule(page:1, perPage:50, notYetAired:false){
+            n: nodes { a: airingAt e: episode }
+          }
+          notaired: airingSchedule(page:1, perPage:50, notYetAired:true){
+            n: nodes { a: airingAt e: episode }
+          }
           startDate {
             year
             month
